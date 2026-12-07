@@ -56,6 +56,7 @@ struct AddTaskArgs {
     /// e.g. `sha256:<hex>`.
     checksum: Option<String>,
     proxy: Option<String>,
+    user_agent: Option<String>,
     headers: Option<Vec<String>>,
 }
 
@@ -109,6 +110,14 @@ async fn add_task(
         .filter(|s| !s.is_empty())
     {
         opts.proxy = Some(proxy.to_string());
+    }
+    if let Some(ua) = args
+        .user_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        opts.user_agent = ua.to_string();
     }
     if let Some(headers) = &args.headers {
         opts.headers = parse_headers(headers)?;
@@ -213,6 +222,7 @@ pub fn run() -> Result<()> {
     let manager_for_events = manager.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(DesktopState { manager })
         .setup(move |app| {
             let app = app.handle().clone();

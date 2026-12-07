@@ -8,6 +8,14 @@ export type TaskStatus =
   | "completed"
   | "failed";
 
+/** Per-segment progress, mirroring `blitzdl_core::manager::ChunkProgress`. */
+export interface ChunkProgress {
+  index: number;
+  start: number;
+  end: number;
+  downloaded: number;
+}
+
 export interface TaskInfo {
   id: number;
   url: string;
@@ -26,6 +34,8 @@ export interface TaskInfo {
   createdAt: number;
   updatedAt: number;
   finishedAt: number | null;
+  /** Live per-segment view (BitComet style); empty when unavailable. */
+  chunks: ChunkProgress[];
 }
 
 /** Resumable entry from `scan_resumables`. */

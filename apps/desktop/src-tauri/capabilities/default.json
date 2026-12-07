@@ -3,5 +3,8 @@
   "identifier": "default",
   "description": "Capabilities for the BlitzDL main window",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "dialog:default"
+  ]
 }

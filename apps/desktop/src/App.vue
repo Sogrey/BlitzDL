@@ -109,13 +109,14 @@ onMounted(async () => {
         <button class="btn ghost small" type="button" title="在默认下载目录中查找未完成任务" @click="scanForResumables">
           恢复任务
         </button>
-        <button class="btn primary" type="button" @click="showAdd = !showAdd">
+        <button class="btn primary" type="button" @click="showAdd = true">
           ＋ 新建下载
         </button>
       </div>
     </header>
 
     <main class="content">
+      <!-- AddTaskPanel renders as a modal (Teleport) when open -->
       <AddTaskPanel
         v-if="showAdd"
         :default-dir="defaultDir"
