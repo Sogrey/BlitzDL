@@ -1,0 +1,1150 @@
+//! The download engine.
+//!
+//! Pipeline for one task:
+//! 1. **Probe** — `GET` with `Range: bytes=0-0` to learn total size, whether
+//!    the server honours ranges, an `ETag`/`Last-Modified` validator and a
+//!    filename hint from `Content-Disposition`.
+//! 2. **Plan** — split the file into chunks (never smaller than
+//!    `min_chunk_size`), pre-allocate the output file, persist the
+//!    `.blitzdl.json` sidecar immediately.
+//! 3. **Workers** — one connection per unfinished chunk issuing ranged
+//!    `GET`s, each with its own file handle seeking to its own offset, all
+//!    sharing one [`Throttle`]. Interrupted chunk bodies are retried with
+//!    backoff. `If-Range` makes resumes safe: if the remote file changed,
+//!    the worker reports [`Error::ResourceChanged`] and the whole task
+//!    restarts from zero (once).
+//! 4. **Finalize** — sync, optional checksum verification, sidecar removed.
+//!
+//! Progress flows out through an unbounded channel as [`EngineEvent`]s;
+//! callers cancel via [`CancelToken`]. The sidecar is refreshed every second
+//! and on every stop, so an interrupted task can always resume.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use futures_util::StreamExt;
+use reqwest::header::{
+    HeaderMap, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE,
+    LAST_MODIFIED, RANGE,
+};
+use reqwest::{Client, Proxy, StatusCode};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt, SeekFrom};
+use tokio::sync::mpsc;
+
+use crate::checksum::ChecksumSpec;
+use crate::error::{Error, Result};
+use crate::meta::{ChunkState, TaskMeta};
+use crate::throttle::Throttle;
+use crate::util;
+
+/// Progress sampling period.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(300);
+/// Sidecar persistence period.
+const META_SAVE_INTERVAL: Duration = Duration::from_secs(1);
+/// Retry backoff bounds for transient chunk errors.
+const BACKOFF_START: Duration = Duration::from_millis(500);
+const BACKOFF_MAX: Duration = Duration::from_secs(8);
+
+/// Sentinel used in progress events when the total size is unknown
+/// (server streams without `Content-Length`).
+pub const UNKNOWN_SIZE: u64 = u64::MAX;
+
+// ---------------------------------------------------------------- cancel ---
+
+/// Lightweight cooperative cancellation, cheap to clone into every worker.
+#[derive(Clone, Debug)]
+pub struct CancelToken {
+    inner: Arc<CancelInner>,
+}
+
+#[derive(Debug)]
+struct CancelInner {
+    flag: std::sync::atomic::AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl Default for CancelToken {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(CancelInner {
+                flag: std::sync::atomic::AtomicBool::new(false),
+                notify: tokio::sync::Notify::new(),
+            }),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.inner.flag.store(true, Ordering::SeqCst);
+        self.inner.notify.notify_waiters();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.flag.load(Ordering::SeqCst)
+    }
+
+    /// Sleep unless cancelled first.
+    pub async fn sleep_or_cancelled(&self, duration: Duration) {
+        if self.is_cancelled() {
+            return;
+        }
+        let notified = self.inner.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.is_cancelled() {
+            return;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(duration) => {}
+            _ = &mut notified => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------- events ---
+
+#[derive(Debug, Clone)]
+pub enum EngineEvent {
+    /// Probing the server.
+    Resolving,
+    /// Server answered; task snapshot (`total` is the planned/known size).
+    Resolved {
+        filename: String,
+        output: String,
+        total: u64,
+        supports_range: bool,
+        resumed: bool,
+        threads: u32,
+        limit_bps: Option<u64>,
+    },
+    /// Periodic progress sample (~300ms). `total` is [`UNKNOWN_SIZE`] when
+    /// the length is streamed.
+    Progress {
+        downloaded: u64,
+        total: u64,
+        speed_bps: u64,
+        active_workers: u32,
+    },
+    /// Post-download checksum verification started.
+    Verifying { algorithm: &'static str },
+    /// Task fully succeeded.
+    Completed {
+        output: String,
+        bytes: u64,
+        elapsed_ms: u128,
+        checksum_ok: bool,
+    },
+    /// Task stopped by caller (pause / cancel); sidecar kept for resume.
+    Stopped { downloaded: u64, total: u64 },
+    /// Task failed; sidecar kept when partial progress exists.
+    Failed { error: String },
+}
+
+/// Convenience wrapper: send an event ignoring a closed channel.
+macro_rules! ev_send {
+    ($events:expr, $event:expr) => {{
+        let _ = $events.send($event);
+    }};
+}
+
+// -------------------------------------------------------------- options ----
+
+#[derive(Clone, Debug)]
+pub struct DownloadOptions {
+    /// URL to download. Immutable across resumptions (stored in meta).
+    pub url: String,
+    /// Output path. If `output_is_dir`, the resolved filename is appended.
+    pub output: PathBuf,
+    pub output_is_dir: bool,
+    /// Concurrent connections per task. Clamped by `min_chunk_size`.
+    pub threads: u32,
+    /// Minimum bytes per chunk. Default 1 MiB.
+    pub min_chunk_size: u64,
+    /// Per-task speed limit in bytes/s (ignored when `shared_throttle` set).
+    pub speed_limit_bps: Option<u64>,
+    /// A bucket shared across tasks (batch / global limit in the GUI).
+    pub shared_throttle: Option<Throttle>,
+    /// Extra request headers (e.g. `Authorization: Bearer ...`).
+    pub headers: Vec<(String, String)>,
+    pub user_agent: String,
+    /// `http://`, `https://` or `socks5://` proxy URL.
+    pub proxy: Option<String>,
+    pub checksum: Option<ChecksumSpec>,
+    /// Try to resume from the `.blitzdl.json` sidecar when present.
+    pub try_resume: bool,
+    /// Max retries per chunk on transient failures.
+    pub max_retries: u32,
+    pub connect_timeout: Duration,
+    /// Total-time budget per request (generous: body streaming may take long).
+    pub request_timeout: Duration,
+}
+
+impl Default for DownloadOptions {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            output: PathBuf::new(),
+            output_is_dir: false,
+            threads: 8,
+            min_chunk_size: 1024 * 1024,
+            speed_limit_bps: None,
+            shared_throttle: None,
+            headers: Vec::new(),
+            user_agent: format!("blitzdl/{}", env!("CARGO_PKG_VERSION")),
+            proxy: None,
+            checksum: None,
+            try_resume: true,
+            max_retries: 10,
+            connect_timeout: Duration::from_secs(15),
+            request_timeout: Duration::from_secs(60),
+        }
+    }
+}
+
+impl DownloadOptions {
+    pub fn new(url: impl Into<String>, output: impl Into<PathBuf>) -> Result<Self> {
+        let mut opts = Self::default();
+        opts.url = url.into();
+        let out = output.into();
+        // Directory semantics: an existing directory, or a not-yet-existing
+        // path without a file extension gets created and treated as one.
+        let looks_like_dir = out.is_dir() || (!out.exists() && out.extension().is_none());
+        if looks_like_dir && !out.is_dir() {
+            std::fs::create_dir_all(&out)?;
+        }
+        opts.output_is_dir = looks_like_dir;
+        opts.output = out;
+        if opts.url.is_empty() {
+            return Err(Error::InvalidUrl("empty URL".into()));
+        }
+        reqwest::Url::parse(&opts.url).map_err(|_| Error::InvalidUrl(opts.url.clone()))?;
+        Ok(opts)
+    }
+}
+
+// --------------------------------------------------------------- outcome ---
+
+#[derive(Debug, Clone)]
+pub enum Outcome {
+    Completed {
+        output: PathBuf,
+        bytes: u64,
+        checksum_ok: bool,
+    },
+    /// Paused/cancelled by the caller; sidecar kept, resume possible.
+    Stopped {
+        output: PathBuf,
+        downloaded: u64,
+        total: u64,
+    },
+}
+
+// ---------------------------------------------------------------- probe ----
+
+#[derive(Debug, Clone)]
+struct Probe {
+    total: Option<u64>,
+    supports_range: bool,
+    validator: Option<String>,
+    filename: Option<String>,
+}
+
+fn strong_validator(headers: &HeaderMap) -> Option<String> {
+    // If-Range accepts a strong ETag or the Last-Modified date.
+    if let Some(etag) = headers.get(ETAG) {
+        let s = etag.to_str().ok()?.trim();
+        if !s.is_empty() && !s.starts_with("W/") {
+            return Some(s.to_string());
+        }
+    }
+    headers
+        .get(LAST_MODIFIED)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn parse_total_from_content_range(value: &str) -> Option<u64> {
+    // "bytes 0-0/12345678" — the total may also be "*"
+    let after_slash = value.rsplit('/').next()?.trim();
+    if after_slash == "*" {
+        None
+    } else {
+        after_slash.parse().ok()
+    }
+}
+
+fn build_client(opts: &DownloadOptions) -> Result<Client> {
+    let mut builder = Client::builder()
+        .user_agent(&opts.user_agent)
+        .connect_timeout(opts.connect_timeout)
+        .timeout(opts.request_timeout);
+    if let Some(proxy) = &opts.proxy {
+        let proxy = Proxy::all(proxy).map_err(|_| Error::BadProxy(proxy.clone()))?;
+        builder = builder.proxy(proxy);
+    }
+    Ok(builder.build()?)
+}
+
+fn apply_headers(
+    mut req: reqwest::RequestBuilder,
+    opts: &DownloadOptions,
+) -> Result<reqwest::RequestBuilder> {
+    for (k, v) in &opts.headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    Ok(req)
+}
+
+async fn probe_target(client: &Client, opts: &DownloadOptions) -> Result<Probe> {
+    let req = apply_headers(
+        client.get(&opts.url).header(RANGE, "bytes=0-0"),
+        opts,
+    )?;
+    let resp = req.send().await?;
+    let status = resp.status();
+
+    if status == StatusCode::RANGE_NOT_SATISFIABLE {
+        // Some servers reject a 0-byte probe; retry as a plain GET.
+        return probe_plain(client, opts).await;
+    }
+    if !status.is_success() {
+        return Err(resp.error_for_status().unwrap_err().into());
+    }
+
+    let h = resp.headers().clone();
+    drop(resp);
+
+    let probe = classify_headers(&h, status == StatusCode::PARTIAL_CONTENT);
+    Ok(probe)
+}
+
+/// Plain `GET` probe (no Range header): used when a server chokes on
+/// `bytes=0-0` or when re-classifying is needed.
+async fn probe_plain(client: &Client, opts: &DownloadOptions) -> Result<Probe> {
+    let req = apply_headers(client.get(&opts.url), opts)?;
+    let resp = req.send().await?;
+    if !resp.status().is_success() {
+        return Err(resp.error_for_status().unwrap_err().into());
+    }
+    let h = resp.headers().clone();
+    drop(resp);
+    Ok(classify_headers(&h, false))
+}
+
+fn classify_headers(h: &HeaderMap, saw_206: bool) -> Probe {
+    let filename = h
+        .get(CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(util::filename_from_content_disposition);
+    let validator = strong_validator(h);
+
+    let total = if saw_206 {
+        h.get(CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_total_from_content_range)
+    } else {
+        None
+    }
+    .or_else(|| {
+        h.get(CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok())
+    });
+
+    let supports_range = saw_206;
+    Probe {
+        total,
+        supports_range,
+        validator,
+        filename,
+    }
+}
+
+// -------------------------------------------------------------- shared ctx --
+
+struct SharedCtx {
+    chunks: Mutex<Vec<ChunkState>>,
+    downloaded: AtomicU64,
+    active_workers: AtomicU32,
+}
+
+impl SharedCtx {
+    fn update_chunk(&self, idx: usize, downloaded: u64) {
+        let mut chunks = self.chunks.lock().unwrap();
+        if let Some(c) = chunks.get_mut(idx) {
+            if c.downloaded < downloaded {
+                c.downloaded = downloaded;
+            }
+        }
+    }
+
+    fn snapshot(&self) -> Vec<ChunkState> {
+        self.chunks.lock().unwrap().clone()
+    }
+}
+
+struct ActiveGuard(Arc<SharedCtx>);
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        self.0.active_workers.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+// ------------------------------------------------------------- main entry ---
+
+/// Run a full download task to completion / stop / failure.
+///
+/// Never writes to stdout — everything is reported via `events`.
+pub async fn run_download(
+    opts: &DownloadOptions,
+    events: mpsc::UnboundedSender<EngineEvent>,
+    cancel: CancelToken,
+) -> Result<Outcome> {
+    ev_send!(events, EngineEvent::Resolving);
+    let started = Instant::now();
+    let client = build_client(opts)?;
+    let mut probe = probe_target(&client, opts).await?;
+
+    // Resolve the output file path.
+    let url_name = reqwest::Url::parse(&opts.url)
+        .ok()
+        .and_then(|u| util::filename_from_url(&u));
+    let filename_hint = probe.filename.clone().or(url_name);
+    let output = if opts.output_is_dir {
+        util::resolve_output(
+            &opts.output,
+            filename_hint.as_deref().or(Some("download.bin")),
+            true,
+        )
+    } else {
+        opts.output.clone()
+    };
+    let filename = output
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "download.bin".into());
+
+    // Throttle resolution: shared bucket wins over per-task limit.
+    let throttle = match &opts.shared_throttle {
+        Some(t) => t.clone(),
+        None => match opts.speed_limit_bps {
+            Some(bps) if bps > 0 => Throttle::with_rate(bps),
+            _ => Throttle::unlimited(),
+        },
+    };
+    let limit_bps = if throttle.is_unlimited() {
+        None
+    } else {
+        Some(throttle.rate_bps())
+    };
+
+    // ---- Case A: unknown length → streamed single connection, no chunks ----
+    if probe.total.is_none() {
+        ev_send!(
+            events,
+            EngineEvent::Resolved {
+                filename: filename.clone(),
+                output: output.display().to_string(),
+                total: UNKNOWN_SIZE,
+                supports_range: false,
+                resumed: false,
+                threads: 1,
+                limit_bps,
+            }
+        );
+        match stream_without_length(&client, opts, &output, &throttle, &cancel, &events).await {
+            Ok(bytes) => {
+                let checksum_ok =
+                    finalize_and_complete(opts, &events, &output, bytes, started, false).await?;
+                return Ok(Outcome::Completed {
+                    output,
+                    bytes,
+                    checksum_ok,
+                });
+            }
+            Err(Error::Cancelled) => {
+                let downloaded = file_size(&output).await.unwrap_or(0);
+                ev_send!(
+                    events,
+                    EngineEvent::Stopped {
+                        downloaded,
+                        total: downloaded, // unknown; report what exists
+                    }
+                );
+                return Ok(Outcome::Stopped {
+                    output,
+                    downloaded,
+                    total: downloaded,
+                });
+            }
+            Err(e) => {
+                ev_send!(events, EngineEvent::Failed { error: e.to_string() });
+                return Err(e);
+            }
+        }
+    }
+
+    // ---- Case B: zero-byte remote resource -------------------------------
+    if probe.total == Some(0) {
+        tokio::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&output)
+            .await?
+            .sync_all()
+            .await?;
+        TaskMeta::remove_for(&output);
+        ev_send!(
+            events,
+            EngineEvent::Resolved {
+                filename,
+                output: output.display().to_string(),
+                total: 0,
+                supports_range: probe.supports_range,
+                resumed: false,
+                threads: 0,
+                limit_bps,
+            }
+        );
+        let checksum_ok = finalize_and_complete(opts, &events, &output, 0, started, true).await?;
+        return Ok(Outcome::Completed {
+            output,
+            bytes: 0,
+            checksum_ok,
+        });
+    }
+
+    // ---- Case C: chunked (ranged or single) download ----------------------
+    // Candidate resume meta (used only on the first loop iteration).
+    let mut resume_meta: Option<TaskMeta> = if opts.try_resume {
+        let path = TaskMeta::sidecar_for(&output);
+        if path.exists() {
+            let raw = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+            TaskMeta::parse_and_validate(&raw).ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let mut restarted_once = false;
+    loop {
+        // (Re-)fetch the size: a restart re-probes because the remote
+        // resource may have changed size.
+        let Some(total) = probe.total else {
+            let err = Error::Other(anyhow::anyhow!(
+                "resource changed to a stream without length after restart"
+            ));
+            ev_send!(events, EngineEvent::Failed { error: err.to_string() });
+            return Err(err);
+        };
+
+        // Adopt saved progress only when it matches the current resource:
+        // same total, same validator, both sides support ranges, no holes.
+        let mut chunks: Option<Vec<ChunkState>> = None;
+        if let Some(m) = resume_meta.take() {
+            if m.total_size == total
+                && m.validator == probe.validator
+                && m.supports_range
+                && probe.supports_range
+                && !m.stream_without_length
+                && !m.chunks.is_empty()
+                && m.chunks.iter().all(|c| c.downloaded <= c.len())
+                && file_size(&output).await == Some(total)
+            {
+                chunks = Some(m.chunks);
+            }
+        }
+
+        let resumed = chunks.is_some();
+        if !resumed {
+            // Fresh plan (and pre-allocated file).
+            let planned = if probe.supports_range {
+                TaskMeta::plan_chunks(total, opts.threads, opts.min_chunk_size)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let fresh = if planned.is_empty() {
+                vec![ChunkState {
+                    start: 0,
+                    end: total,
+                    downloaded: 0,
+                }]
+            } else {
+                planned
+            };
+            let f = tokio::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&output)
+                .await?;
+            f.set_len(total).await?;
+            f.sync_all().await?;
+            chunks = Some(fresh);
+        }
+        let chunks = chunks.expect("chunks must be planned by now");
+
+        ev_send!(
+            events,
+            EngineEvent::Resolved {
+                filename: filename.clone(),
+                output: output.display().to_string(),
+                total,
+                supports_range: probe.supports_range,
+                resumed,
+                threads: chunks.len().max(1) as u32,
+                limit_bps,
+            }
+        );
+
+        // Persist the sidecar immediately so an early crash stays resumable.
+        let proto = build_meta(opts, &output, total, probe.supports_range, probe.validator.as_deref(), &chunks);
+        let _ = proto.save_for(&output);
+
+        let ctx = Arc::new(SharedCtx {
+            chunks: Mutex::new(chunks.clone()),
+            downloaded: AtomicU64::new(chunks.iter().map(|c| c.downloaded).sum()),
+            active_workers: AtomicU32::new(0),
+        });
+
+        let ticker = spawn_ticker(
+            Arc::clone(&ctx),
+            events.clone(),
+            total,
+            proto,
+            output.clone(),
+        );
+
+        let mut handles = Vec::new();
+        for (idx, chunk) in chunks.iter().enumerate() {
+            if chunk.is_done() {
+                continue;
+            }
+            ctx.active_workers.fetch_add(1, Ordering::SeqCst);
+            handles.push(tokio::spawn(run_chunk_worker(
+                idx,
+                client.clone(),
+                opts.clone(),
+                output.clone(),
+                throttle.clone(),
+                cancel.clone(),
+                Arc::clone(&ctx),
+                probe.validator.clone(),
+            )));
+        }
+
+        let mut resource_changed = false;
+        let mut first_err: Option<Error> = None;
+        for h in handles {
+            match h.await {
+                Ok(Ok(())) => {}
+                Ok(Err(Error::ResourceChanged)) => resource_changed = true,
+                Ok(Err(Error::Cancelled)) => {}
+                Ok(Err(e)) => {
+                    first_err.get_or_insert(e);
+                }
+                Err(join) => {
+                    first_err.get_or_insert(Error::Other(anyhow::anyhow!(
+                        "worker panicked: {join}"
+                    )));
+                }
+            }
+        }
+        ticker.abort();
+
+        let final_chunks = ctx.snapshot();
+        let downloaded = final_chunks.iter().map(|c| c.downloaded).sum();
+
+        // Terminal: cancelled → keep progress, report stop.
+        if cancel.is_cancelled() {
+            let meta = build_meta(
+                opts, &output, total, probe.supports_range, probe.validator.as_deref(),
+                &final_chunks,
+            );
+            let _ = meta.save_for(&output);
+            ev_send!(events, EngineEvent::Stopped { downloaded, total });
+            return Ok(Outcome::Stopped {
+                output,
+                downloaded,
+                total,
+            });
+        }
+
+        // Remote resource changed under a resume: restart from zero, once,
+        // with a fresh probe (size may have changed too).
+        if resource_changed && !restarted_once {
+            restarted_once = true;
+            TaskMeta::remove_for(&output);
+            probe = probe_target(&client, opts).await?;
+            continue;
+        }
+
+        // Terminal: worker failure → keep sidecar when partial progress.
+        if let Some(err) = first_err {
+            if downloaded > 0 {
+                let meta = build_meta(
+                    opts, &output, total, probe.supports_range, probe.validator.as_deref(),
+                    &final_chunks,
+                );
+                let _ = meta.save_for(&output);
+            }
+            ev_send!(events, EngineEvent::Failed { error: err.to_string() });
+            return Err(err);
+        }
+
+        let all_done =
+            !final_chunks.is_empty() && final_chunks.iter().all(ChunkState::is_done);
+        if !all_done {
+            let meta = build_meta(
+                opts, &output, total, probe.supports_range, probe.validator.as_deref(),
+                &final_chunks,
+            );
+            let _ = meta.save_for(&output);
+            let err = Error::Other(anyhow::anyhow!(
+                "transfer ended early: {downloaded}/{total} bytes received"
+            ));
+            ev_send!(events, EngineEvent::Failed { error: err.to_string() });
+            return Err(err);
+        }
+
+        let checksum_ok =
+            finalize_and_complete(opts, &events, &output, total, started, true).await?;
+        return Ok(Outcome::Completed {
+            output,
+            bytes: total,
+            checksum_ok,
+        });
+    }
+}
+
+// -------------------------------------------------------------- helpers ----
+
+async fn file_size(path: &Path) -> Option<u64> {
+    tokio::fs::metadata(path).await.ok().map(|m| m.len())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_meta(
+    opts: &DownloadOptions,
+    output: &Path,
+    total: u64,
+    supports_range: bool,
+    validator: Option<&str>,
+    chunks: &[ChunkState],
+) -> TaskMeta {
+    TaskMeta {
+        version: crate::meta::META_VERSION,
+        url: opts.url.clone(),
+        output: output.display().to_string(),
+        total_size: total,
+        supports_range,
+        stream_without_length: false,
+        validator: validator.map(str::to_owned),
+        chunks: chunks.to_vec(),
+        updated_at: unix_now(),
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Sync the output, run the optional checksum verification, remove the
+/// sidecar and emit `Completed`.
+async fn finalize_and_complete(
+    opts: &DownloadOptions,
+    events: &mpsc::UnboundedSender<EngineEvent>,
+    output: &Path,
+    bytes: u64,
+    started: Instant,
+    remove_sidecar: bool,
+) -> Result<bool> {
+    let f = tokio::fs::OpenOptions::new()
+        .write(true)
+        .open(output)
+        .await?;
+    f.sync_all().await?;
+
+    let mut checksum_ok = true;
+    if let Some(spec) = &opts.checksum {
+        ev_send!(
+            events,
+            EngineEvent::Verifying {
+                algorithm: spec.algorithm_name(),
+            }
+        );
+        let path = output.to_path_buf();
+        let expected = spec.expected.clone();
+        let spec = spec.clone();
+        let verdict = tokio::task::spawn_blocking(move || spec.verify_file(&path))
+            .await
+            .map_err(|e| Error::Other(anyhow::anyhow!("verify task panicked: {e}")))??;
+        match verdict {
+            Ok(()) => checksum_ok = true,
+            Err(actual) => {
+                let err = Error::ChecksumMismatch {
+                    expected,
+                    actual,
+                };
+                ev_send!(events, EngineEvent::Failed { error: err.to_string() });
+                return Err(err);
+            }
+        }
+    }
+
+    if remove_sidecar {
+        TaskMeta::remove_for(output);
+    }
+    ev_send!(
+        events,
+        EngineEvent::Completed {
+            output: output.display().to_string(),
+            bytes,
+            elapsed_ms: started.elapsed().as_millis(),
+            checksum_ok,
+        }
+    );
+    Ok(checksum_ok)
+}
+
+fn spawn_ticker(
+    ctx: Arc<SharedCtx>,
+    events: mpsc::UnboundedSender<EngineEvent>,
+    total: u64,
+    mut meta: TaskMeta,
+    output: PathBuf,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(PROGRESS_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last_bytes = ctx.downloaded.load(Ordering::Relaxed);
+        let mut last_t = Instant::now();
+        let mut last_save = Instant::now() - META_SAVE_INTERVAL; // save soon
+        loop {
+            interval.tick().await;
+            let downloaded = ctx.downloaded.load(Ordering::Relaxed);
+            let now = Instant::now();
+            let speed = ((downloaded.saturating_sub(last_bytes)) as f64
+                / now.duration_since(last_t).as_secs_f64().max(1e-9)) as u64;
+            last_bytes = downloaded;
+            last_t = now;
+            ev_send!(
+                events,
+                EngineEvent::Progress {
+                    downloaded,
+                    total,
+                    speed_bps: speed,
+                    active_workers: ctx.active_workers.load(Ordering::Relaxed),
+                }
+            );
+            if now.duration_since(last_save) >= META_SAVE_INTERVAL {
+                last_save = now;
+                let chunks = ctx.snapshot();
+                meta.chunks = chunks;
+                meta.updated_at = unix_now();
+                let _ = meta.save_for(&output);
+            }
+        }
+    })
+}
+
+/// Stream a server response of unknown length straight to disk. Retries
+/// restart the stream from zero (no ranges available). No sidecar is written
+/// for such tasks — resume is impossible without ranges.
+async fn stream_without_length(
+    client: &Client,
+    opts: &DownloadOptions,
+    output: &Path,
+    throttle: &Throttle,
+    cancel: &CancelToken,
+    events: &mpsc::UnboundedSender<EngineEvent>,
+) -> Result<u64> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(output)
+        .await?;
+    let mut downloaded: u64;
+    let mut retries = 0u32;
+    let mut backoff = BACKOFF_START;
+
+    'attempt: loop {
+        let req = apply_headers(client.get(&opts.url), opts)?;
+        let resp = req.send().await?;
+        let status = resp.status();
+        if status.is_server_error() {
+            retries += 1;
+            if retries > opts.max_retries {
+                return Err(Error::Other(anyhow::anyhow!(
+                    "server returned {status} repeatedly"
+                )));
+            }
+            cancel.sleep_or_cancelled(backoff).await;
+            backoff = (backoff * 2).min(BACKOFF_MAX);
+            continue 'attempt;
+        }
+        if !status.is_success() {
+            return Err(resp.error_for_status().unwrap_err().into());
+        }
+
+        file.set_len(0).await?; // retries start over
+        downloaded = 0;
+        let mut stream = resp.bytes_stream();
+        let mut last_emit = Instant::now();
+        let mut last_bytes = 0u64;
+        let mut last_t = Instant::now();
+
+        loop {
+            let item = tokio::select! {
+                next = stream.next() => next,
+            };
+            match item {
+                None => break,
+                Some(Err(e)) => {
+                    retries += 1;
+                    if retries > opts.max_retries {
+                        return Err(e.into());
+                    }
+                    cancel.sleep_or_cancelled(backoff).await;
+                    backoff = (backoff * 2).min(BACKOFF_MAX);
+                    if cancel.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    continue 'attempt;
+                }
+                Some(Ok(buf)) => {
+                    if cancel.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    throttle.acquire(buf.len()).await;
+                    if cancel.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    file.write_all(&buf).await?;
+                    downloaded += buf.len() as u64;
+                    if last_emit.elapsed() >= PROGRESS_INTERVAL {
+                        let now = Instant::now();
+                        let speed = ((downloaded.saturating_sub(last_bytes)) as f64
+                            / now.duration_since(last_t).as_secs_f64().max(1e-9))
+                            as u64;
+                        last_bytes = downloaded;
+                        last_t = now;
+                        last_emit = now;
+                        ev_send!(
+                            events,
+                            EngineEvent::Progress {
+                                downloaded,
+                                total: UNKNOWN_SIZE,
+                                speed_bps: speed,
+                                active_workers: 1,
+                            }
+                        );
+                    }
+                }
+            }
+        }
+        // Stream ended normally.
+        file.sync_all().await?;
+        return Ok(downloaded);
+    }
+}
+
+// ------------------------------------------------------------- worker ------
+
+async fn run_chunk_worker(
+    idx: usize,
+    client: Client,
+    opts: DownloadOptions,
+    output: PathBuf,
+    throttle: Throttle,
+    cancel: CancelToken,
+    ctx: Arc<SharedCtx>,
+    validator: Option<String>,
+) -> Result<()> {
+    let _guard = ActiveGuard(Arc::clone(&ctx));
+    let chunk = { ctx.chunks.lock().unwrap()[idx].clone() };
+    let chunk_len = chunk.len();
+    let mut downloaded = chunk.downloaded.min(chunk_len);
+    if downloaded >= chunk_len {
+        return Ok(());
+    }
+
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .open(&output)
+        .await?;
+    let mut retries = 0u32;
+    let mut backoff = BACKOFF_START;
+
+    while downloaded < chunk_len {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let cursor = chunk.start + downloaded;
+        let range_hdr = format!("bytes={}-{}", cursor, chunk.end - 1);
+
+        let mut req = apply_headers(client.get(&opts.url).header(RANGE, &range_hdr), &opts)?;
+        if cursor > 0 {
+            if let Some(v) = &validator {
+                req = req.header(IF_RANGE, v);
+            }
+        }
+
+        let resp = match req.send().await {
+            Ok(resp) => resp,
+            Err(e) => {
+                retries += 1;
+                if retries > opts.max_retries {
+                    return Err(e.into());
+                }
+                cancel.sleep_or_cancelled(backoff).await;
+                backoff = (backoff * 2).min(BACKOFF_MAX);
+                continue;
+            }
+        };
+
+        let status = resp.status();
+        match status {
+            StatusCode::PARTIAL_CONTENT => {
+                // Body starts at `cursor`. Fall through to streaming.
+            }
+            StatusCode::OK => {
+                // Server ignored the range. The body starts at file offset 0,
+                // which is only correct when we are already at offset 0.
+                if cursor > 0 {
+                    return Err(Error::ResourceChanged);
+                }
+                // cursor == 0 (only the first chunk, fresh) — the body's
+                // leading bytes are this chunk's; stream with truncation.
+            }
+            StatusCode::RANGE_NOT_SATISFIABLE => {
+                return Err(Error::Other(anyhow::anyhow!(
+                    "server rejected range `{range_hdr}` with 416"
+                )));
+            }
+            s if s.is_server_error() => {
+                retries += 1;
+                if retries > opts.max_retries {
+                    return Err(resp.error_for_status().unwrap_err().into());
+                }
+                cancel.sleep_or_cancelled(backoff).await;
+                backoff = (backoff * 2).min(BACKOFF_MAX);
+                continue;
+            }
+            s => {
+                return Err(Error::Other(anyhow::anyhow!(
+                    "unexpected status {s} for range request"
+                )));
+            }
+        }
+
+        // Stream this chunk segment.
+        file.seek(SeekFrom::Start(cursor)).await?;
+        let mut stream = resp.bytes_stream();
+        loop {
+            match stream.next().await {
+                None => break,
+                Some(Err(e)) => {
+                    retries += 1;
+                    if retries > opts.max_retries {
+                        return Err(e.into());
+                    }
+                    cancel.sleep_or_cancelled(backoff).await;
+                    backoff = (backoff * 2).min(BACKOFF_MAX);
+                    if cancel.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    break; // reconnect from `cursor`
+                }
+                Some(Ok(buf)) => {
+                    if cancel.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    let mut buf = buf;
+                    let remaining = chunk_len - downloaded;
+                    if buf.len() as u64 > remaining {
+                        buf.truncate(remaining as usize);
+                    }
+                    if buf.is_empty() {
+                        break;
+                    }
+                    throttle.acquire(buf.len()).await;
+                    if cancel.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    file.write_all(&buf).await?;
+                    downloaded += buf.len() as u64;
+                    ctx.update_chunk(idx, downloaded);
+                    ctx.downloaded.fetch_add(buf.len() as u64, Ordering::Relaxed);
+                }
+            }
+        }
+
+        if downloaded < chunk_len {
+            // Body ended early (truncated server response) — retry.
+            retries += 1;
+            if retries > opts.max_retries {
+                return Err(Error::Other(anyhow::anyhow!(
+                    "chunk {idx} ended early at {downloaded}/{chunk_len} bytes"
+                )));
+            }
+            cancel.sleep_or_cancelled(backoff).await;
+            backoff = (backoff * 2).min(BACKOFF_MAX);
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::header::HeaderValue;
+
+    #[test]
+    fn parse_content_range() {
+        assert_eq!(
+            parse_total_from_content_range("bytes 0-0/123456"),
+            Some(123456)
+        );
+        assert_eq!(parse_total_from_content_range("bytes 0-0/*"), None);
+        assert_eq!(parse_total_from_content_range("garbage"), None);
+    }
+
+    #[test]
+    fn strong_validator_prefers_strong_etag() {
+        let mut h = HeaderMap::new();
+        h.insert(ETAG, HeaderValue::from_static("W/\"weak\""));
+        h.insert(LAST_MODIFIED, HeaderValue::from_static("Wed, 21 Oct 2026 07:28:00 GMT"));
+        assert_eq!(
+            strong_validator(&h).as_deref(),
+            Some("Wed, 21 Oct 2026 07:28:00 GMT")
+        );
+        h.insert(ETAG, HeaderValue::from_static("\"strong\""));
+        assert_eq!(strong_validator(&h).as_deref(), Some("\"strong\""));
+    }
+
+    #[test]
+    fn cancel_token_basic() {
+        let t = CancelToken::new();
+        assert!(!t.is_cancelled());
+        t.cancel();
+        assert!(t.is_cancelled());
+    }
+}
