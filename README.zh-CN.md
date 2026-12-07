@@ -1,0 +1,178 @@
+<div align="center">
+
+# ⚡ BlitzDL
+
+**BlitzDL — 一个用 Rust 编写的快速、免费的多线程下载器。**
+
+跨平台 CLI + 桌面端（Tauri 2）· 多线程分块下载 · 断点续传 · 限速 · 校验 · 代理
+
+[English](README.md) | [简体中文](README.zh-CN.md)
+
+![Made with Rust](https://img.shields.io/badge/Rust-1.75%2B-orange) ![License: MIT](https://img.shields.io/badge/License-MIT-yellow) ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-green)
+
+</div>
+
+---
+
+BlitzDL 是一个开源下载器，提供**多线程分块下载与断点续传**能力，作为 IDM、TDM Fast 等
+商业多线程下载工具的免费替代。纯 Rust 内核，无捆绑运行时，无遥测。
+
+- **CLI** — 可脚本化的单任务 / 批量下载，带进度条
+- **桌面端** — Tauri 2 + Vue 3 任务管理，一键暂停 / 继续 / 重试 / 删除
+
+## 功能特性
+
+- ✅ 多线程 HTTP(S) 分块下载（`Range` 请求）
+- ✅ 断点续传（`.blitzdl.json` 边车文件 + `If-Range` 资源变更检测）
+- ✅ 任务级与全局限速（共享异步令牌桶，运行期热调）
+- ✅ 校验（MD5 / SHA-1 / SHA-256，流式哈希）
+- ✅ 代理支持（`http://` / `https://` / `socks5://`）
+- ✅ 从 URL 列表文件批量下载
+- ✅ 无 `Range` 服务器自动单流回退
+- ✅ 自定义请求头 / User-Agent
+- ✅ ⚡ BitComet/迅雷风格分段视图（CLI `-S`，桌面端任务卡片）
+- ✅ 纯 Rust，跨平台（Linux / macOS / Windows），免费且 MIT 协议
+
+## 仓库结构
+
+```
+blitzdl/
+├── crates/
+│   ├── blitzdl-core/   # 下载引擎（分块、续传、限速、校验）
+│   └── blitzdl-cli/    # `blitzdl` 命令行工具（clap + indicatif）
+└── apps/
+    └── desktop/        # Tauri 2 + Vue 3 桌面端
+        ├── src/        # 前端
+        └── src-tauri/  # Rust 命令与事件桥
+```
+
+## 从源码构建
+
+需要 Rust 1.75+（桌面端另需 Node 18+ 与 pnpm）。
+
+```
+git clone https://github.com/Sogrey/blitzdl
+cd blitzdl
+
+# CLI
+cargo build --release -p blitzdl-cli
+# 产物: target/release/blitzdl
+
+# 测试（单元 + 集成，内置进程内 HTTP 服务器）
+cargo test
+
+# 桌面端（开发模式）
+cd apps/desktop
+pnpm install
+pnpm tauri dev
+```
+
+## CLI 用法
+
+```
+# 基本下载（默认 8 线程，保存到当前目录）
+blitzdl https://example.com/file.zip
+
+# 指定输出文件或目录
+blitzdl -o output.zip https://example.com/file.zip
+
+# 16 个并发连接
+blitzdl -t 16 https://example.com/big.iso
+
+# BitComet/迅雷风格分段视图（分段条 + 每线程一行）
+blitzdl -S -t 16 https://example.com/big.iso
+
+# 整个运行限速 2 MB/s
+blitzdl -L 2MB https://example.com/big.iso
+
+# 下载后校验
+blitzdl -c sha256:0f5e1a... https://example.com/file.zip
+
+# 从列表文件批量下载（每行一个 URL，'#' 注释）
+blitzdl -b links.txt -o downloads/
+
+# 恢复中断的任务（或直接重跑同一条命令——会自动续传)
+blitzdl -r file.zip.blitzdl.json
+
+# 走代理
+blitzdl -x http://127.0.0.1:7897 https://example.com/file.zip
+
+# 附加请求头
+blitzdl -H "Authorization: Bearer xxx" https://example.com/file.zip
+```
+
+任意时刻 **Ctrl+C** 中断下载：进度已保存可恢复。再按一次强制退出。
+
+### 参数
+
+```
+-o, --output <PATH>    输出文件（单 URL）或目录
+-t, --threads <NUM>    并发连接数 [默认: 8]
+-L, --limit <SPEED>    整个运行的限速，如 2MB / 1.5MiB / 512KB
+-c, --checksum <SPEC>  校验: sha256:<hex> | md5:<hex> | sha1:<hex>
+-x, --proxy <URL>      http:// | https:// | socks5:// 代理
+-H, --header <H>       附加请求头 `Name: value`（可重复）
+-b, --batch <FILE>     从文件读取 URL 列表
+-r, --resume <META>    从 `.blitzdl.json` 恢复任务
+-S, --segments         BitComet/迅雷风格分段视图
+    --no-resume        强制全新下载
+    --ipv6             偏好 IPv6（默认偏好 IPv4）
+    --any-ip           使用系统解析顺序（happy-eyeballs）
+-q, --quiet            不显示进度条，只输出结果行
+-A, --user-agent <UA>  自定义 User-Agent
+    --timeout <SECS>   请求超时 [默认: 60]
+-V, --version          输出版本
+-h, --help             输出帮助
+```
+
+## 工作原理
+
+1. **探测** — 以 `Range: bytes=0-0` 发起 `GET`，获知总大小、服务器是否支持
+   Range、`ETag`/`Last-Modified` 校验器以及 `Content-Disposition` 中的文件名。
+2. **规划** — 将文件切分为多个分块（不小于 1 MiB），预分配输出文件并立刻
+   持久化 `.blitzdl.json` 边车。
+3. **工作线程** — 每个分块一条连接（HTTP/1.1，每流独立拥塞窗口），各自 seek
+   到自己的偏移写入，共享同一个限速桶。中断的分块按指数退避重试。
+   `If-Range` 确保续传不会混入已变更的远端数据：检测到变更则整体重下。
+4. **收尾** — 同步落盘、可选校验、清理边车文件。
+
+## 路线图
+
+- [x] Range 分块下载
+- [x] 断点续传（含 `If-Range` 资源变更检测）
+- [x] 进度条（CLI 与桌面端）
+- [x] ⚡ 分段视图：BitComet/迅雷风格分段条 + 线程明细（CLI `-S`，桌面端任务卡片）
+- [x] 限速（任务级 + 全局，热调）
+- [x] 校验（MD5 / SHA-1 / SHA-256）
+- [x] 代理支持
+- [x] 批量下载
+- [x] 多平台 CI/CD（tag `v*` → GitHub Release：CLI 多平台二进制 + 桌面端安装包）
+- [ ] 桌面端重启后的任务列表持久化
+- [ ] 浏览器剪贴板 / 深度链接集成
+- [ ] 种子 / Metalink（借助外部工具）
+
+## 发布
+
+推送 tag 即发布：
+
+```
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+[Release 工作流](.github/workflows/release.yml) 会在三大平台构建（CLI：Linux
+x86_64 glibc/musl、Windows x64、macOS x64/ARM64；桌面端：NSIS `.exe`、
+`.deb`/`.AppImage`、`.dmg`），并发布附 `SHA256SUMS.txt` 的 GitHub Release。
+预发布 tag（如 `v0.2.0-rc1`）会自动标记为 pre-release。
+
+## 同类项目
+
+- [Para-DL](https://github.com/tawsifx/Para-DL) — 16 通道 Rust CLI，带反限速看门狗
+  （本项目功能范围的灵感来源）。
+- aria2 / Motrix — 成熟的开源替代。
+
+## 许可证
+
+MIT © [Sogrey](https://github.com/Sogrey)
+
+

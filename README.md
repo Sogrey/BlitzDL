@@ -1,10 +1,12 @@
-# blitzdl
-
 <div align="center">
 
-⚡ **BlitzDL — A fast, free multithreaded downloader written in Rust.**
+# ⚡ BlitzDL
 
-跨平台 CLI + 桌面端（Tauri 2）· 多线程分块下载 · 断点续传 · 限速 · 校验 · 代理
+**BlitzDL — A fast, free multithreaded downloader written in Rust.**
+
+Cross-platform CLI + Desktop (Tauri 2) · Parallel chunked download · Resume · Speed limit · Checksum · Proxy
+
+[English](README.md) | [简体中文](README.zh-CN.md)
 
 ![Made with Rust](https://img.shields.io/badge/Rust-1.75%2B-orange) ![License: MIT](https://img.shields.io/badge/License-MIT-yellow) ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-green)
 
@@ -30,6 +32,7 @@ runtime, no telemetry.
 - ✅ Batch download from a URL list file
 - ✅ Automatic single-stream fallback for servers without `Range`
 - ✅ Custom headers / User-Agent
+- ✅ ⚡ BitComet/Thunder style segment view (CLI `-S`, desktop task card)
 - ✅ Pure Rust, cross-platform (Linux / macOS / Windows), free & MIT licensed
 
 ## Repository layout
@@ -78,6 +81,9 @@ blitzdl -o output.zip https://example.com/file.zip
 # 16 concurrent connections
 blitzdl -t 16 https://example.com/big.iso
 
+# BitComet/Thunder style segment view (segment strip + one line per thread)
+blitzdl -S -t 16 https://example.com/big.iso
+
 # Limit the whole run to 2 MB/s
 blitzdl -L 2MB https://example.com/big.iso
 
@@ -111,7 +117,10 @@ second Ctrl+C force-quits.
 -H, --header <H>       Extra request header `Name: value` (repeatable)
 -b, --batch <FILE>     Read URLs from a file
 -r, --resume <META>    Resume from `.blitzdl.json` sidecar(s)
+-S, --segments         BitComet/Thunder style segment view
     --no-resume        Force a fresh download
+    --ipv6             Prefer IPv6 (default prefers IPv4)
+    --any-ip           Use OS resolver ordering (happy-eyeballs)
 -q, --quiet            No progress bars, only result lines
 -A, --user-agent <UA>  Custom User-Agent
     --timeout <SECS>   Request timeout [default: 60]
@@ -126,10 +135,11 @@ second Ctrl+C force-quits.
    filename from `Content-Disposition`.
 2. **Plan** — split the file into chunks (never smaller than 1 MiB), pre-allocate
    the output file and persist the `.blitzdl.json` sidecar immediately.
-3. **Workers** — one connection per chunk, each seeking to its own offset in
-   the file, all sharing one rate-limit bucket. Broken chunk bodies are
-   retried with exponential backoff. `If-Range` guarantees a resume refuses
-   to mix data from a changed remote file: it restarts from zero instead.
+3. **Workers** — one connection per chunk (HTTP/1.1, one congestion window per
+   stream), each seeking to its own offset in the file, all sharing one
+   rate-limit bucket. Broken chunk bodies are retried with exponential
+   backoff. `If-Range` guarantees a resume refuses to mix data from a changed
+   remote file: it restarts from zero instead.
 4. **Finalize** — sync, optional checksum verification, sidecar cleanup.
 
 ## Roadmap
@@ -137,13 +147,30 @@ second Ctrl+C force-quits.
 - [x] Range chunk download
 - [x] Resume support (incl. `If-Range` resource-change detection)
 - [x] Progress bar (CLI & desktop)
+- [x] ⚡ Segment view: BitComet/Thunder style segment strip + per-thread detail (CLI `-S`, desktop task card)
 - [x] Speed limit (per-task + global, hot-adjustable)
 - [x] Checksum verify (MD5 / SHA-1 / SHA-256)
 - [x] Proxy support
 - [x] Batch download
+- [x] Multi-platform CI/CD (tag `v*` → GitHub Release with CLI binaries + desktop installers)
 - [ ] Task list persistence across desktop restarts
 - [ ] Browser clipboard / deep-link integration
 - [ ] Torrent / Metalink (via external helpers)
+
+## Releasing
+
+Push a tag to publish:
+
+```
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The [Release workflow](.github/workflows/release.yml) builds on all three
+platforms (CLI: Linux x86_64 glibc/musl, Windows x64, macOS x64/ARM64;
+Desktop: NSIS `.exe`, `.deb`/`.AppImage`, `.dmg`) and publishes a GitHub
+Release with `SHA256SUMS.txt`. Pre-release tags (e.g. `v0.2.0-rc1`) are
+marked as pre-releases.
 
 ## Similar projects
 
@@ -155,4 +182,4 @@ second Ctrl+C force-quits.
 
 MIT © [Sogrey](https://github.com/Sogrey)
 
-> AI生成
+
