@@ -1,0 +1,349 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import AddTaskPanel from "./components/AddTaskPanel.vue";
+import TaskCard from "./components/TaskCard.vue";
+import { useTasks } from "./composables/useTasks";
+import { fmtBytes } from "./lib/format";
+import { isRunning } from "./types";
+import type { ResumableEntry } from "./types";
+
+const { list, init, rescan, pause, resume, remove, setGlobalLimit, getGlobalLimit } = useTasks();
+
+const showAdd = ref(false);
+const defaultDir = ref("");
+const globalLimitRaw = ref<number | null>(null);
+const resumables = ref<ResumableEntry[]>([]);
+const showResumables = ref(false);
+const scanning = ref(false);
+
+const LIMIT_OPTIONS: { label: string; value: number | null }[] = [
+  { label: "不限速", value: null },
+  { label: "1 MB/s", value: 1_000_000 },
+  { label: "2 MB/s", value: 2_000_000 },
+  { label: "5 MB/s", value: 5_000_000 },
+  { label: "10 MB/s", value: 10_000_000 },
+];
+
+const runningCount = computed(
+  () => list.value.filter((t) => isRunning(t.status)).length,
+);
+const doneCount = computed(
+  () => list.value.filter((t) => t.status === "completed").length,
+);
+
+async function onGlobalLimit(value: number | null): Promise<void> {
+  await setGlobalLimit(value);
+  globalLimitRaw.value = await getGlobalLimit();
+}
+
+async function scanForResumables(): Promise<void> {
+  scanning.value = true;
+  showResumables.value = true;
+  try {
+    resumables.value = await invoke<ResumableEntry[]>("scan_resumables", {
+      dir: defaultDir.value,
+    });
+  } finally {
+    scanning.value = false;
+  }
+}
+
+async function resumeOne(entry: ResumableEntry): Promise<void> {
+  try {
+    await invoke("resume_from_meta", { metaPath: entry.metaPath });
+    resumables.value = resumables.value.filter((r) => r.metaPath !== entry.metaPath);
+  } catch (e) {
+    console.error("resume failed", e);
+  }
+}
+
+async function resumeAll(): Promise<void> {
+  for (const entry of [...resumables.value]) {
+    await resumeOne(entry);
+  }
+}
+
+onMounted(async () => {
+  await init();
+  try {
+    defaultDir.value = await invoke<string>("default_download_dir");
+  } catch {
+    defaultDir.value = ".";
+  }
+  globalLimitRaw.value = await getGlobalLimit();
+});
+</script>
+
+<template>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <path
+            d="M13 2 4.5 13.5H11l-1.5 8.5L19.5 10.5H13z"
+            fill="var(--accent)"
+          />
+        </svg>
+        <span class="title">BlitzDL</span>
+        <span class="tagline">多线程下载器</span>
+      </div>
+
+      <div class="top-right">
+        <label class="limit">
+          <span class="limit-label">全局限速</span>
+          <select
+            :value="globalLimitRaw"
+            @change="onGlobalLimit(($event.target as HTMLSelectElement).value === '' ? null : Number(($event.target as HTMLSelectElement).value))"
+          >
+            <option
+              v-for="opt in LIMIT_OPTIONS"
+              :key="String(opt.value)"
+              :value="opt.value ?? ''"
+              :selected="globalLimitRaw === opt.value"
+            >
+              {{ opt.label }}
+            </option>
+          </select>
+        </label>
+        <button class="btn ghost small" type="button" title="在默认下载目录中查找未完成任务" @click="scanForResumables">
+          恢复任务
+        </button>
+        <button class="btn primary" type="button" @click="showAdd = !showAdd">
+          ＋ 新建下载
+        </button>
+      </div>
+    </header>
+
+    <main class="content">
+      <AddTaskPanel
+        v-if="showAdd"
+        :default-dir="defaultDir"
+        @close="showAdd = false"
+        @added="rescan"
+      />
+
+      <div v-if="showResumables" class="resumables panel">
+        <div class="resumables-head">
+          <span>在 {{ defaultDir }} 发现 {{ resumables.length }} 个未完成任务</span>
+          <div>
+            <button v-if="resumables.length" class="btn ghost small" @click="resumeAll">全部恢复</button>
+            <button class="btn ghost small" @click="showResumables = false">关闭</button>
+          </div>
+        </div>
+        <div v-if="scanning" class="hint">扫描中…</div>
+        <div v-else-if="!resumables.length" class="hint">没有发现可恢复的下载记录</div>
+        <div v-for="r in resumables" :key="r.metaPath" class="resumable-row">
+          <span class="r-name" :title="r.url">{{ r.filename }}</span>
+          <span class="r-meta">{{ fmtBytes(r.downloaded) }} / {{ fmtBytes(r.total) }}</span>
+          <button class="btn primary small" @click="resumeOne(r)">恢复</button>
+        </div>
+      </div>
+
+      <div v-if="list.length" class="list">
+        <TaskCard
+          v-for="t in list"
+          :key="t.id"
+          :task="t"
+          @pause="pause"
+          @resume="resume"
+          @remove="(id, del) => remove(id, del)"
+        />
+      </div>
+
+      <div v-else class="empty">
+        <svg viewBox="0 0 24 24" width="56" height="56" aria-hidden="true">
+          <path
+            d="M13 2 4.5 13.5H11l-1.5 8.5L19.5 10.5H13z"
+            fill="none"
+            stroke="var(--text-faint)"
+            stroke-width="1.2"
+          />
+        </svg>
+        <p class="empty-title">还没有下载任务</p>
+        <p class="empty-hint">点击右上角「新建下载」，把链接粘进来就行</p>
+        <p class="empty-hint dim">支持多线程分块 · 断点续传 · 限速 · SHA256/MD5 校验 · 代理</p>
+      </div>
+    </main>
+
+    <footer class="statusbar">
+      <span>共 {{ list.length }} 项</span>
+      <span>下载中 {{ runningCount }}</span>
+      <span>已完成 {{ doneCount }}</span>
+      <span class="grow" />
+      <span class="dim">默认保存：{{ defaultDir || "…" }}</span>
+    </footer>
+  </div>
+</template>
+
+<style scoped>
+.app {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.brand .title {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
+.brand .tagline {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.top-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.limit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.limit select {
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.content {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+}
+
+.resumables-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+
+.resumables-head > div {
+  display: flex;
+  gap: 6px;
+}
+
+.resumable-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+  font-size: 12.5px;
+  border-top: 1px solid var(--border);
+}
+
+.resumable-row:first-of-type {
+  border-top: none;
+}
+
+.r-name {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.r-meta {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.hint {
+  color: var(--text-faint);
+  font-size: 12.5px;
+  padding: 4px 0;
+}
+
+.empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--text-faint);
+}
+
+.empty-title {
+  color: var(--text-dim);
+  font-size: 14px;
+  margin-top: 8px;
+}
+
+.empty-hint {
+  font-size: 12px;
+}
+
+.empty-hint.dim {
+  opacity: 0.7;
+}
+
+.statusbar {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding: 6px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  font-size: 11.5px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.grow {
+  flex: 1;
+}
+
+.dim {
+  color: var(--text-faint);
+}
+</style>
