@@ -30,10 +30,6 @@ tokio = { version = "1", features = [
 reqwest = { version = "0.12", default-features = false, features = [
     "stream",
     "rustls-tls",
-    "gzip",
-    "deflate",
-    "brotli",
-    "http2",
     "socks",
 ] }
 futures-util = "0.3"

@@ -77,6 +77,20 @@ struct Cli {
     /// Custom User-Agent
     #[arg(short = 'A', long, value_name = "UA")]
     user_agent: Option<String>,
+
+    /// Prefer IPv6 (default prefers IPv4; many networks have broken IPv6
+    /// routes to some CDNs which collapse multithread throughput)
+    #[arg(long)]
+    ipv6: bool,
+
+    /// Use the OS resolver's natural address ordering (happy-eyeballs)
+    #[arg(long)]
+    any_ip: bool,
+
+    /// Show the per-segment BitComet/迅雷 style view (segment strip + one
+    /// line per thread) in addition to the total progress bar
+    #[arg(short = 'S', long)]
+    segments: bool,
 }
 
 enum Target {
@@ -190,6 +204,11 @@ async fn run(cli: Cli) -> Result<u8> {
                 if let Some(ua) = &cli.user_agent {
                     opts.user_agent = ua.clone();
                 }
+                if cli.ipv6 {
+                    opts.ip_version = blitzdl_core::engine::IpVersion::V6Preferred;
+                } else if cli.any_ip {
+                    opts.ip_version = blitzdl_core::engine::IpVersion::Any;
+                }
                 ids.push(manager.add_task(opts));
             }
         }
@@ -197,15 +216,49 @@ async fn run(cli: Cli) -> Result<u8> {
     let _ = single;
 
     // ---- bars --------------------------------------------------------------------
-    let multi = if cli.quiet { None } else { Some(MultiProgress::new()) };
+    let multi = if cli.quiet {
+        None
+    } else {
+        Some(MultiProgress::new())
+    };
+    let show_segments = cli.segments && multi.is_some();
+    // Segment view needs a terminal that can redraw multiple lines; fall
+    // back to plain bars when stdout is not a TTY (e.g. piped / CI logs).
+    let show_segments = if show_segments { is_stdout_tty() } else { false };
     let mut bars: HashMap<u64, ProgressBar> = HashMap::new();
+    // Per-task extra lines for the segment view: total + one per chunk.
+    let mut seg_bars: HashMap<u64, SegView> = HashMap::new();
     if let Some(mp) = &multi {
         for &id in &ids {
             let Some(info) = manager.task_info(id) else { continue };
             let bar = mp.add(ProgressBar::new_spinner());
             bar.set_style(active_style(info.total));
             bar.set_message(format!("{}", info.filename));
-            bars.insert(id, bar);
+            if show_segments {
+                bar.set_draw_target(indicatif::ProgressDrawTarget::hidden());
+                let total_line = mp.add(ProgressBar::new_spinner());
+                let n_chunks = info.chunks.len().max(info.threads as usize).max(1);
+                let lines: Vec<ProgressBar> = (0..n_chunks)
+                    .map(|_| {
+                        let p = mp.add(ProgressBar::new_spinner());
+                        p.set_style(
+                            ProgressStyle::with_template("{msg}")
+                                .unwrap_or_else(|_| ProgressStyle::default_spinner()),
+                        );
+                        p
+                    })
+                    .collect();
+                seg_bars.insert(
+                    id,
+                    SegView {
+                        total: total_line,
+                        strip: bar,
+                        lines,
+                    },
+                );
+            } else {
+                bars.insert(id, bar);
+            }
         }
     }
 
@@ -241,10 +294,19 @@ async fn run(cli: Cli) -> Result<u8> {
         };
         let Some(ev) = ev else { continue };
         match ev {
-            Ok(ManagerEvent::TaskUpdated(info)) => update_bar(&bars, &info, &manager),
+            Ok(ManagerEvent::TaskUpdated(info)) => {
+                if show_segments && seg_bars.contains_key(&info.id) {
+                    update_seg_view(&seg_bars, &info);
+                } else {
+                    update_bar(&bars, &info, &manager);
+                }
+            }
             Ok(ManagerEvent::TaskRemoved { id, .. }) => {
                 if let Some(bar) = bars.remove(&id) {
                     bar.finish_and_clear();
+                }
+                if let Some(seg) = seg_bars.remove(&id) {
+                    seg.finish_and_clear();
                 }
             }
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -295,6 +357,169 @@ async fn run(cli: Cli) -> Result<u8> {
 }
 
 // ---------------------------------------------------------------- helpers --
+
+/// True when stdout is an interactive terminal (redraw-friendly).
+fn is_stdout_tty() -> bool {
+    #[cfg(windows)]
+    {
+        // Console API without extra deps: GetConsoleMode on the handle.
+        const STD_OUTPUT_HANDLE: u32 = 4294967291; // (DWORD)-11
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetStdHandle(nStdHandle: u32) -> *mut core::ffi::c_void;
+            fn GetConsoleMode(hConsoleHandle: *mut core::ffi::c_void, lpMode: *mut u32) -> i32;
+        }
+        unsafe {
+            let h = GetStdHandle(STD_OUTPUT_HANDLE);
+            if h.is_null() {
+                return false;
+            }
+            let mut mode: u32 = 0;
+            GetConsoleMode(h, &mut mode) != 0
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::IsTerminal;
+        std::io::stdout().is_terminal()
+    }
+}
+
+/// Segment view: total line + segment strip + one line per thread.
+struct SegView {
+    /// Aggregate: `filename 45.2%  25.36 MB/56.11 MB  3.21 MB/s ETA 00:12`
+    total: ProgressBar,
+    /// The BitComet/迅雷-style segment strip.
+    strip: ProgressBar,
+    /// Per-thread detail rows.
+    lines: Vec<ProgressBar>,
+}
+
+impl SegView {
+    fn finish_and_clear(self) {
+        self.total.finish_and_clear();
+        self.strip.finish_and_clear();
+        for l in self.lines {
+            l.finish_and_clear();
+        }
+    }
+}
+
+/// Render one `█`-style segment strip: the whole file width maps to 40
+/// cells; every chunk paints its completed slice.
+fn render_strip(chunks: &[blitzdl_core::manager::ChunkProgress], total: u64, cells: usize) -> String {
+    if total == 0 || chunks.is_empty() {
+        return "·".repeat(cells);
+    }
+    let mut buf: Vec<char> = vec!['·'; cells];
+    for c in chunks {
+        let chunk_len = c.end.saturating_sub(c.start);
+        let frac_done = c.downloaded.min(chunk_len) as f64 / total as f64;
+        let frac_range = chunk_len as f64 / total as f64;
+        let start = ((c.start as f64 / total as f64) * cells as f64).floor() as usize;
+        let end = ((start as f64 + frac_range * cells as f64).ceil() as usize).min(cells);
+        let done_end = ((start as f64 + frac_done * cells as f64).ceil() as usize).min(cells);
+        for i in start..end {
+            buf[i] = if i < done_end { '█' } else { '░' };
+        }
+    }
+    buf.into_iter().collect()
+}
+
+fn update_seg_view(views: &HashMap<u64, SegView>, info: &TaskInfo) {
+    let Some(v) = views.get(&info.id) else {
+        return;
+    };
+    match info.status {
+        TaskStatus::Queued | TaskStatus::Resolving => {
+            v.total.set_message(format!("{} [解析中…]", info.filename));
+        }
+        TaskStatus::Downloading | TaskStatus::Verifying => {
+            let unknown = info.total == 0 || info.total == UNKNOWN_SIZE;
+            let pct = if unknown {
+                0.0f64
+            } else {
+                (info.downloaded as f64 / info.total as f64) * 100.0
+            };
+            let eta = if unknown || info.speed_bps == 0 {
+                "--:--".to_string()
+            } else {
+                let secs = (info.total - info.downloaded) / info.speed_bps;
+                format!("{:02}:{:02}", secs / 60, secs % 60)
+            };
+            let status_label = if info.status == TaskStatus::Verifying {
+                format!("校验({})", info.checksum_algo.unwrap_or(""))
+            } else {
+                "下载中".to_string()
+            };
+            v.total.set_message(format!(
+                "{} {}  {}/{}  {}/s  ETA {}  [{}] {}线程",
+                info.filename,
+                format_args!("{:5.1}%", pct),
+                util::fmt_bytes(info.downloaded),
+                if unknown { "?".to_string() } else { util::fmt_bytes(info.total) },
+                util::fmt_bytes(info.speed_bps),
+                eta,
+                status_label,
+                info.threads,
+            ));
+            v.strip.set_message(format!(
+                "  {}  分段视图",
+                render_strip(&info.chunks, info.total, 40)
+            ));
+            for (i, line) in v.lines.iter().enumerate() {
+                let Some(c) = info.chunks.get(i) else {
+                    line.set_message(format!("  线程{:>2} —", i + 1));
+                    continue;
+                };
+                let chunk_len = c.end.saturating_sub(c.start);
+                let state = if c.downloaded >= chunk_len {
+                    "已完成"
+                } else if info.status == TaskStatus::Downloading {
+                    "接收数据"
+                } else {
+                    "等待"
+                };
+                line.set_message(format!(
+                    "  线程{:>2} {:>10} / {:<10} {}",
+                    i + 1,
+                    util::fmt_bytes(c.downloaded),
+                    util::fmt_bytes(chunk_len),
+                    state,
+                ));
+            }
+        }
+        TaskStatus::Completed => {
+            v.total.finish_with_message(format!(
+                "✓ {} ({})",
+                info.filename,
+                util::fmt_bytes(info.downloaded)
+            ));
+            v.strip.finish_and_clear();
+            for l in &v.lines {
+                l.finish_and_clear();
+            }
+        }
+        TaskStatus::Paused => {
+            v.total.finish_with_message(format!("⏸ {} — 已暂停", info.filename));
+            v.strip.finish_and_clear();
+            for l in &v.lines {
+                l.finish_and_clear();
+            }
+        }
+        TaskStatus::Failed => {
+            v.total.finish_with_message(format!(
+                "✗ {} — {}",
+                info.filename,
+                info.error.as_deref().unwrap_or("unknown")
+            ));
+            v.strip.finish_and_clear();
+            for l in &v.lines {
+                l.finish_and_clear();
+            }
+        }
+    }
+}
 
 fn parse_headers(raw: &[String]) -> Result<Vec<(String, String)>> {
     let mut out = Vec::new();

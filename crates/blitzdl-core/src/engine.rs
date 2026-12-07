@@ -110,6 +110,62 @@ impl CancelToken {
 
 // ---------------------------------------------------------------- events ---
 
+/// IP version preference for outgoing connections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IpVersion {
+    /// Prefer IPv4, fall back to IPv6 (best for networks with broken IPv6
+    /// routing — the common cause of "multi-thread downloader crawls").
+    #[default]
+    V4Preferred,
+    /// Prefer IPv6, fall back to IPv4.
+    V6Preferred,
+    /// Keep the resolver's natural ordering (OS happy-eyeballs).
+    Any,
+}
+
+impl IpVersion {
+    /// Apply the strategy to a `reqwest` builder.
+    fn apply(self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+        let local: Option<std::net::IpAddr> = match self {
+            Self::V4Preferred => Some(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
+            Self::V6Preferred => Some(std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)),
+            Self::Any => None,
+        };
+        match local {
+            Some(ip) => builder.local_address(ip),
+            None => builder,
+        }
+    }
+}
+
+/// Per-chunk progress snapshot, streamed with [`EngineEvent::Progress`].
+/// Mirrors the BitComet/迅雷 segment view: `start`/`end` map the chunk's
+/// slice of the whole file, `downloaded` is how much of it arrived.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct ChunkProgress {
+    pub index: u32,
+    /// Inclusive start offset in the file.
+    pub start: u64,
+    /// Exclusive end offset in the file.
+    pub end: u64,
+    pub downloaded: u64,
+}
+
+impl ChunkProgress {
+    pub fn len(&self) -> u64 {
+        self.end - self.start
+    }
+
+    /// 0.0..1.0
+    pub fn fraction(&self) -> f64 {
+        if self.end == self.start {
+            1.0
+        } else {
+            (self.downloaded.min(self.len()) as f64) / (self.len() as f64)
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
     /// Probing the server.
@@ -125,12 +181,13 @@ pub enum EngineEvent {
         limit_bps: Option<u64>,
     },
     /// Periodic progress sample (~300ms). `total` is [`UNKNOWN_SIZE`] when
-    /// the length is streamed.
+    /// the length is streamed. `chunks` carries the per-segment view.
     Progress {
         downloaded: u64,
         total: u64,
         speed_bps: u64,
         active_workers: u32,
+        chunks: Vec<ChunkProgress>,
     },
     /// Post-download checksum verification started.
     Verifying { algorithm: &'static str },
@@ -176,6 +233,10 @@ pub struct DownloadOptions {
     pub user_agent: String,
     /// `http://`, `https://` or `socks5://` proxy URL.
     pub proxy: Option<String>,
+    /// IP strategy for dialing. Many home/office networks have broken IPv6
+    /// routes to some CDNs (e.g. gvt1): the AAAA record resolves, TCP
+    /// connects, but throughput collapses to KB/s. Default prefers IPv4.
+    pub ip_version: IpVersion,
     pub checksum: Option<ChecksumSpec>,
     /// Try to resume from the `.blitzdl.json` sidecar when present.
     pub try_resume: bool,
@@ -199,6 +260,7 @@ impl Default for DownloadOptions {
             headers: Vec::new(),
             user_agent: format!("blitzdl/{}", env!("CARGO_PKG_VERSION")),
             proxy: None,
+            ip_version: IpVersion::V4Preferred,
             checksum: None,
             try_resume: true,
             max_retries: 10,
@@ -282,10 +344,25 @@ fn parse_total_from_content_range(value: &str) -> Option<u64> {
 }
 
 fn build_client(opts: &DownloadOptions) -> Result<Client> {
+    // Connection pool sizing is THE critical knob for a multithreaded
+    // downloader: reqwest/hyper's default allows only 2 idle connections
+    // per host, and - worse - concurrent requests beyond that serialize.
+    // With 16 chunk workers on one host this would funnel down to ~2
+    // live connections; on high-RTT throttled links (gvt1 etc.) that
+    // means a few KB/s per stream instead of a full stream each.
+    let conns = opts.threads.clamp(1, 256) as usize;
     let mut builder = Client::builder()
         .user_agent(&opts.user_agent)
         .connect_timeout(opts.connect_timeout)
-        .timeout(opts.request_timeout);
+        .read_timeout(opts.request_timeout)
+        // Force HTTP/1.1: with HTTP/2 every ranged request multiplexes onto
+        // ONE TCP connection, so N "threads" share one congestion window —
+        // on throttled/lossy links (gvt1 etc.) this collapses throughput.
+        // HTTP/1.1 gives each chunk worker its own connection and window.
+        .http1_only()
+        .pool_max_idle_per_host(conns)
+        .pool_idle_timeout(std::time::Duration::from_secs(90));
+    builder = opts.ip_version.apply(builder);
     if let Some(proxy) = &opts.proxy {
         let proxy = Proxy::all(proxy).map_err(|_| Error::BadProxy(proxy.clone()))?;
         builder = builder.proxy(proxy);
@@ -305,7 +382,12 @@ fn apply_headers(
 
 async fn probe_target(client: &Client, opts: &DownloadOptions) -> Result<Probe> {
     let req = apply_headers(
-        client.get(&opts.url).header(RANGE, "bytes=0-0"),
+        client
+            .get(&opts.url)
+            .header(RANGE, "bytes=0-0")
+            // Never negotiate compression on the probe: a compressed 200
+            // body would make Content-Length unusable for sizing.
+            .header(reqwest::header::ACCEPT_ENCODING, "identity"),
         opts,
     )?;
     let resp = req.send().await?;
@@ -843,6 +925,17 @@ fn spawn_ticker(
                 / now.duration_since(last_t).as_secs_f64().max(1e-9)) as u64;
             last_bytes = downloaded;
             last_t = now;
+            let chunks_state = ctx.snapshot();
+            let chunks: Vec<ChunkProgress> = chunks_state
+                .iter()
+                .enumerate()
+                .map(|(i, c)| ChunkProgress {
+                    index: i as u32,
+                    start: c.start,
+                    end: c.end,
+                    downloaded: c.downloaded,
+                })
+                .collect();
             ev_send!(
                 events,
                 EngineEvent::Progress {
@@ -850,12 +943,12 @@ fn spawn_ticker(
                     total,
                     speed_bps: speed,
                     active_workers: ctx.active_workers.load(Ordering::Relaxed),
+                    chunks,
                 }
             );
             if now.duration_since(last_save) >= META_SAVE_INTERVAL {
                 last_save = now;
-                let chunks = ctx.snapshot();
-                meta.chunks = chunks;
+                meta.chunks = chunks_state;
                 meta.updated_at = unix_now();
                 let _ = meta.save_for(&output);
             }
@@ -953,6 +1046,8 @@ async fn stream_without_length(
                                 total: UNKNOWN_SIZE,
                                 speed_bps: speed,
                                 active_workers: 1,
+                                // Single stream, no segment view.
+                                chunks: Vec::new(),
                             }
                         );
                     }

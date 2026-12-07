@@ -61,6 +61,16 @@ impl TaskStatus {
     }
 }
 
+/// Per-segment progress, mirroring `blitzdl_core::engine::ChunkProgress`.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChunkProgress {
+    pub index: u32,
+    pub start: u64,
+    pub end: u64,
+    pub downloaded: u64,
+}
+
 /// A serializable snapshot of one managed task.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,6 +94,9 @@ pub struct TaskInfo {
     pub created_at: i64,
     pub updated_at: i64,
     pub finished_at: Option<i64>,
+    /// Live per-segment view (BitComet style); empty when unavailable.
+    #[serde(default)]
+    pub chunks: Vec<ChunkProgress>,
 }
 
 /// Events broadcast to subscribers (CLI renderer, desktop forwarder).
@@ -174,15 +187,20 @@ impl DownloadManager {
     }
 
     /// Register a new task and start downloading immediately. Returns task id.
+    ///
+    /// Throttle routing is fully manager-owned here: an explicit per-task
+    /// `speed_limit_bps` wins (private bucket), otherwise the task shares
+    /// the manager-global bucket — which means a later
+    /// `set_global_speed_limit` takes effect on running tasks instantly.
     pub fn add_task(&self, opts: DownloadOptions) -> u64 {
         let mut opts = opts;
-        // Throttle routing: explicit shared > per-task limit > default > global.
-        if opts.shared_throttle.is_none() {
-            if let Some(bps) = opts.speed_limit_bps.filter(|b| *b > 0) {
-                opts.shared_throttle = Some(Throttle::with_rate(bps));
-            } else if let Some(def) = self.inner.default_throttle.lock().unwrap().clone() {
+        // Ignore any caller-provided shared throttle: the manager owns routing.
+        opts.shared_throttle = None;
+        if opts.speed_limit_bps.is_none() {
+            if let Some(def) = self.inner.default_throttle.lock().unwrap().clone() {
                 opts.shared_throttle = Some(def);
             } else {
+                // ride the global bucket (manager adjusts it live)
                 opts.shared_throttle = Some(self.inner.global.clone());
             }
         }
@@ -211,6 +229,7 @@ impl DownloadManager {
             created_at: now_ms(),
             updated_at: now_ms(),
             finished_at: None,
+            chunks: Vec::new(),
         };
 
         let handle = spawn_pump(Arc::clone(&self.inner), id, opts.clone(), cancel.clone());
@@ -275,9 +294,17 @@ impl DownloadManager {
             // Terminal (paused/failed): relaunch with the same options.
             let mut opts = slot.opts.clone();
             opts.try_resume = true;
+            // Re-route the throttle: the user may have changed the global
+            // limit while this task was paused; a stale bucket would keep
+            // the old (possibly unlimited / wrong) rate forever.
+            opts.shared_throttle = None;
+            if opts.speed_limit_bps.is_none() {
+                opts.shared_throttle = Some(self.inner.global.clone());
+            }
             let cancel = CancelToken::new();
             let handle =
                 spawn_pump(Arc::clone(&self.inner), id, opts.clone(), cancel.clone());
+            slot.opts = opts;
             slot.handle = handle;
             slot.cancel = cancel;
             slot.info.status = TaskStatus::Resolving;
@@ -484,6 +511,7 @@ fn patch_info(slot: &mut TaskSlot, ev: &EngineEvent) {
             downloaded,
             total,
             speed_bps,
+            chunks,
             ..
         } => {
             slot.info.downloaded = *downloaded;
@@ -491,6 +519,15 @@ fn patch_info(slot: &mut TaskSlot, ev: &EngineEvent) {
                 slot.info.total = *total;
             }
             slot.info.speed_bps = *speed_bps;
+            slot.info.chunks = chunks
+                .iter()
+                .map(|c| ChunkProgress {
+                    index: c.index,
+                    start: c.start,
+                    end: c.end,
+                    downloaded: c.downloaded,
+                })
+                .collect();
         }
         EngineEvent::Verifying { algorithm } => {
             slot.info.status = TaskStatus::Verifying;
