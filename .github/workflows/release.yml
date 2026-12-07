@@ -62,19 +62,18 @@ jobs:
           DIR="blitzdl-${TAG}-${{ matrix.target.name }}"
           mkdir -p "dist/${DIR}"
           BIN="target/${{ matrix.target.target }}/release/blitzdl"
+          cp README.md LICENSE "dist/${DIR}/"
           if [[ "${{ matrix.target.name }}" == windows-* ]]; then
-            BIN="${BIN}.exe"
-            cp "${BIN}" "dist/${DIR}/blitzdl.exe"
-            cp README.md LICENSE "dist/${DIR}/"
-            cd dist && 7z a "../${DIR}.zip" "${DIR}" && cd ..
+            cp "${BIN}.exe" "dist/${DIR}/blitzdl.exe"
+            (cd dist && 7z a "${DIR}.zip" "${DIR}")
             echo "ASSET=dist/${DIR}.zip" >> "$GITHUB_ENV"
           else
             cp "${BIN}" "dist/${DIR}/blitzdl"
-            cp README.md LICENSE "dist/${DIR}/"
             chmod +x "dist/${DIR}/blitzdl"
-            cd dist && tar -czf "../${DIR}.tar.gz" "${DIR}" && cd ..
+            (cd dist && tar -czf "${DIR}.tar.gz" "${DIR}")
             echo "ASSET=dist/${DIR}.tar.gz" >> "$GITHUB_ENV"
           fi
+          ls -la dist/ dist/${DIR}/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
