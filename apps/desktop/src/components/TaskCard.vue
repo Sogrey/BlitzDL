@@ -16,8 +16,28 @@ const confirmDeleteFiles = ref(false);
 const showSegments = ref(false);
 let resetTimer: number | undefined;
 
-const pct = computed(() => percent(props.task.downloaded, props.task.total));
 const unknown = computed(() => hasUnknownSize(props.task));
+const hasSegments = computed(() => props.task.chunks.length > 0);
+/** HLS/segment mode: final byte size unknown, chunks are per-segment units. */
+const segMode = computed(() => unknown.value && hasSegments.value);
+/** Number of finished segments (segment mode encodes 2 = done). */
+const segDone = computed(() => props.task.chunks.filter((c) => c.downloaded >= 2).length);
+/** Segments currently being fetched (segment mode encodes 1 = fetching). */
+const segFetching = computed<Set<number>>(() => {
+  const set = new Set<number>();
+  for (const c of props.task.chunks) {
+    if (c.downloaded === 1) set.add(c.index);
+  }
+  return set;
+});
+
+const pct = computed(() => {
+  if (segMode.value) {
+    const n = props.task.chunks.length;
+    return n > 0 ? (segDone.value / n) * 100 : 0;
+  }
+  return percent(props.task.downloaded, props.task.total);
+});
 const canPause = computed(
   () =>
     props.task.status === "downloading" ||
@@ -35,7 +55,17 @@ const active = computed(
     props.task.status === "resolving" ||
     props.task.status === "verifying",
 );
-const hasSegments = computed(() => props.task.chunks.length > 0);
+/** Segments being fetched right now (segment mode encodes 1 = fetching). */
+function segState(c: ChunkProgress): string {
+  if (props.task.status === "completed" || c.downloaded >= 2) return "已完成";
+  if (props.task.status === "downloading") {
+    return c.downloaded === 1 ? "下载中" : "等待";
+  }
+  if (props.task.status === "paused") return "已暂停";
+  if (props.task.status === "verifying") return "等待校验";
+  if (props.task.status === "queued" || props.task.status === "resolving") return "排队中";
+  return "等待";
+}
 
 /** Segment strip: a fine-grained bar (byte-continuous fill) where every
  * chunk paints its own completed slice. Boundaries between chunks are
@@ -46,9 +76,35 @@ const segStrip = computed<
 >(() => {
   // Fine granularity: progress advances smoothly as bytes arrive.
   const cols = 120;
-  const total = props.task.total;
   const cells = Array.from({ length: cols }, () => ({ done: false, active: false }));
-  if (total <= 0 || total > 1e15 || !hasSegments.value) return { cells, cols };
+  if (!hasSegments.value) return { cells, cols };
+  if (segMode.value) {
+    // One bucket per segment: a cell lights up only when every segment
+    // mapped onto it has finished. Cells holding a *live* segment get the
+    // "active" tint so concurrent fetching is visible on the strip.
+    const n = Math.max(1, props.task.chunks.length);
+    const covered = new Array<number>(cols).fill(0);
+    const finished = new Array<number>(cols).fill(0);
+    const live = new Array<number>(cols).fill(0);
+    for (const c of props.task.chunks) {
+      const s = Math.floor((c.index / n) * cols);
+      const e = Math.min(cols, Math.ceil(((c.index + 1) / n) * cols));
+      const done = c.downloaded >= 2;
+      const isLive = c.downloaded === 1;
+      for (let i = s; i < e; i++) {
+        covered[i] += 1;
+        if (done) finished[i] += 1;
+        if (isLive) live[i] += 1;
+      }
+    }
+    for (let i = 0; i < cols; i++) {
+      cells[i].active = live[i] > 0 && finished[i] < covered[i];
+      cells[i].done = covered[i] > 0 && finished[i] === covered[i];
+    }
+    return { cells, cols };
+  }
+  const total = props.task.total;
+  if (total <= 0 || total > 1e15) return { cells, cols };
   for (const c of props.task.chunks) {
     const len = Math.max(1, c.end - c.start);
     const fracDone = Math.min(c.downloaded, len) / total;
@@ -66,6 +122,7 @@ const segStrip = computed<
 
 /** Chunk boundary positions (in % of the strip width) for thin markers. */
 const segBoundaries = computed<number[]>(() => {
+  if (segMode.value) return []; // per-segment cells are boundaries themselves
   if (props.task.total <= 0 || props.task.total > 1e15 || !hasSegments.value) return [];
   return props.task.chunks
     .slice(1)
@@ -166,13 +223,14 @@ function onRemoveClick(e: MouseEvent): void {
       <div class="bar">
         <div
           class="fill"
-          :class="{ indeterminate: unknown && active }"
-          :style="{ width: unknown ? undefined : pct + '%' }"
+          :class="{ indeterminate: unknown && active && !segMode }"
+          :style="{ width: unknown && !segMode ? undefined : pct + '%' }"
         />
       </div>
       <div class="stats">
         <span class="mono">
-          <template v-if="unknown">{{ fmtBytes(task.downloaded) }}（大小未知）</template>
+          <template v-if="segMode">{{ fmtBytes(task.downloaded) }} · 分片 {{ segDone }}/{{ task.chunks.length }}</template>
+          <template v-else-if="unknown">{{ fmtBytes(task.downloaded) }}（大小未知）</template>
           <template v-else>{{ fmtBytes(task.downloaded) }} / {{ fmtBytes(task.total) }}</template>
         </span>
         <span v-if="active" class="mono speed">{{ fmtSpeed(task.speedBps) }}</span>
@@ -180,22 +238,22 @@ function onRemoveClick(e: MouseEvent): void {
           剩余 {{ fmtEta(task.downloaded, task.total, task.speedBps) }}
         </span>
         <span class="grow" />
-        <span v-if="hasSegments" class="seg-pct mono">{{ unknown ? "" : pct.toFixed(1) + "%" }}</span>
+        <span v-if="hasSegments" class="seg-pct mono">{{ unknown && !segMode ? "" : pct.toFixed(1) + "%" }}</span>
       </div>
     </div>
 
     <!-- BitComet/迅雷 style segment strip: byte-continuous fill with thin
          chunk boundary markers -->
-    <div
-      v-if="hasSegments"
-      class="seg-strip"
-      :title="`文件分段视图（共 ${task.chunks.length} 段）`"
-    >
+      <div
+        v-if="hasSegments"
+        class="seg-strip"
+        :title="segMode ? `分片视图：共 ${task.chunks.length} 个分片，正在下载 ${segFetching.size} 个` : `文件分段视图（共 ${task.chunks.length} 段）`"
+      >
       <div
         v-for="(cell, i) in segStrip.cells"
         :key="i"
         class="seg-cell"
-        :class="{ done: cell.done, active: cell.active }"
+        :class="{ done: cell.done, active: cell.active, live: segMode && cell.active && !cell.done }"
       />
       <span
         v-for="(pos, i) in segBoundaries"
@@ -207,18 +265,34 @@ function onRemoveClick(e: MouseEvent): void {
 
     <!-- per-thread detail table -->
     <div v-if="showSegments && hasSegments" class="seg-table">
-      <div class="seg-table-head">
-        <span>线程</span><span>起始位置</span><span>已下载 / 段大小</span><span>状态</span><span>进度</span>
-      </div>
-      <div v-for="c in task.chunks" :key="c.index" class="seg-row">
-        <span class="idx">#{{ c.index + 1 }}</span>
-        <span class="mono">{{ chunkStartPct(c) }}</span>
-        <span class="mono">{{ fmtBytes(c.downloaded) }} / {{ fmtBytes(chunkLen(c)) }}</span>
-        <span :class="{ running: chunkState(c) === '接收数据', done: chunkState(c) === '已完成' }">
-          {{ chunkState(c) }}
-        </span>
-        <span class="mini-bar"><span class="mini-fill" :style="{ width: (Math.min(1, chunkLen(c) ? c.downloaded / chunkLen(c) : 1) * 100) + '%' }" /></span>
-      </div>
+      <template v-if="segMode">
+        <div class="seg-table-head seg-head-3">
+          <span>分片</span><span>状态</span><span>进度</span>
+        </div>
+        <div v-for="c in task.chunks" :key="c.index" class="seg-row seg-row-3">
+          <span class="idx">#{{ c.index + 1 }}</span>
+          <span :class="{ running: segState(c) === '下载中', done: segState(c) === '已完成' }">
+            {{ segState(c) }}
+          </span>
+          <span class="mini-bar">
+            <span class="mini-fill" :style="{ width: (c.downloaded >= 2 ? 100 : c.downloaded === 1 ? 50 : 0) + '%' }" />
+          </span>
+        </div>
+      </template>
+      <template v-else>
+        <div class="seg-table-head">
+          <span>线程</span><span>起始位置</span><span>已下载 / 段大小</span><span>状态</span><span>进度</span>
+        </div>
+        <div v-for="c in task.chunks" :key="c.index" class="seg-row">
+          <span class="idx">#{{ c.index + 1 }}</span>
+          <span class="mono">{{ chunkStartPct(c) }}</span>
+          <span class="mono">{{ fmtBytes(c.downloaded) }} / {{ fmtBytes(chunkLen(c)) }}</span>
+          <span :class="{ running: chunkState(c) === '接收数据', done: chunkState(c) === '已完成' }">
+            {{ chunkState(c) }}
+          </span>
+          <span class="mini-bar"><span class="mini-fill" :style="{ width: (Math.min(1, chunkLen(c) ? c.downloaded / chunkLen(c) : 1) * 100) + '%' }" /></span>
+        </div>
+      </template>
     </div>
 
     <div v-if="task.error" class="error-line" :title="task.error">⚠ {{ task.error }}</div>
@@ -430,6 +504,11 @@ function onRemoveClick(e: MouseEvent): void {
   background: #3b4a63; /* assigned but incomplete */
 }
 
+.seg-cell.live {
+  /* Segment mode: segments being fetched right now. */
+  background: rgba(251, 191, 36, 0.55);
+}
+
 .seg-cell.done {
   background: var(--accent); /* completed slice */
 }
@@ -463,6 +542,11 @@ function onRemoveClick(e: MouseEvent): void {
   gap: 8px;
   align-items: center;
   padding: 4px 10px;
+}
+
+.seg-head-3,
+.seg-row-3 {
+  grid-template-columns: 4em 5em 1fr;
 }
 
 .seg-table-head {

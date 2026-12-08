@@ -65,6 +65,9 @@ watch(
     } catch {
       /* keep raw */
     }
+    // HLS playlists become a video file: default the name to .mp4 (the
+    // pipeline falls back to .ts when no usable ffmpeg is available).
+    name = name.replace(/\.m3u8?$/i, ".mp4");
     filename.value = name;
   },
 );
