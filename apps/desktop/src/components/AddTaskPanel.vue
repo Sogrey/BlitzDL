@@ -15,6 +15,8 @@ const checksum = ref("");
 const proxy = ref("");
 const userAgent = ref("");
 const headersText = ref("");
+/** Video-page fallback: managed yt-dlp extraction (default on). */
+const allowYtdlp = ref(true);
 const advanced = ref(false);
 const submitting = ref(false);
 const error = ref("");
@@ -114,6 +116,7 @@ async function submit(): Promise<void> {
         proxy: proxy.value.trim() || null,
         userAgent: userAgent.value.trim() || null,
         headers: parsedHeaders.value.length ? parsedHeaders.value.map(([k, v]) => `${k}: ${v}`) : null,
+        allowYtdlp: allowYtdlp.value,
       },
     });
     emit("added");
@@ -216,6 +219,10 @@ async function submit(): Promise<void> {
             <label class="field">
               <span class="label">代理</span>
               <input v-model="proxy" placeholder="如 http://127.0.0.1:7897（可选）" />
+            </label>
+            <label class="check-row" title="视频页在 HTML 中找不到直链时，调用内置托管的 yt-dlp 提取（首次使用会自动下载官方二进制）">
+              <input v-model="allowYtdlp" type="checkbox" />
+              <span>视频页自动解析（内置 yt-dlp 兑底）</span>
             </label>
             <label class="field">
               <span class="label">自定义请求头（每行一个 `Name: value`）</span>
@@ -434,6 +441,27 @@ async function submit(): Promise<void> {
   border: 1px dashed var(--border);
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.012);
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+  user-select: none;
+}
+
+.check-row input {
+  accent-color: var(--accent);
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+
+.check-row:hover {
+  color: var(--text);
 }
 
 .modal-foot {

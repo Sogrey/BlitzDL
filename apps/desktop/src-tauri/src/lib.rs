@@ -58,6 +58,8 @@ struct AddTaskArgs {
     proxy: Option<String>,
     user_agent: Option<String>,
     headers: Option<Vec<String>>,
+    /// Allow the managed yt-dlp fallback for video pages (default true).
+    allow_ytdlp: Option<bool>,
 }
 
 #[tauri::command]
@@ -121,6 +123,9 @@ async fn add_task(
     }
     if let Some(headers) = &args.headers {
         opts.headers = parse_headers(headers)?;
+    }
+    if let Some(allow) = args.allow_ytdlp {
+        opts.allow_ytdlp = allow;
     }
     Ok(state.manager.add_task(opts))
 }
