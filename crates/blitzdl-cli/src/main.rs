@@ -91,6 +91,11 @@ struct Cli {
     /// line per thread) in addition to the total progress bar
     #[arg(short = 'S', long)]
     segments: bool,
+
+    /// Skip the managed yt-dlp fallback for video pages (HTML sniffing
+    /// still applies; direct links and m3u8 are unaffected)
+    #[arg(long)]
+    no_ytdlp: bool,
 }
 
 enum Target {
@@ -199,6 +204,7 @@ async fn run(cli: Cli) -> Result<u8> {
                 opts.proxy = cli.proxy.clone();
                 opts.headers = headers.clone();
                 opts.try_resume = !cli.no_resume;
+                opts.allow_ytdlp = !cli.no_ytdlp;
                 opts.checksum = checksum.clone();
                 opts.request_timeout = std::time::Duration::from_secs(cli.timeout.max(5));
                 if let Some(ua) = &cli.user_agent {
