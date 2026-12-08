@@ -18,10 +18,14 @@ let resetTimer: number | undefined;
 
 const unknown = computed(() => hasUnknownSize(props.task));
 const hasSegments = computed(() => props.task.chunks.length > 0);
-/** HLS/segment mode: final byte size unknown, chunks are per-segment units. */
-const segMode = computed(() => unknown.value && hasSegments.value);
+/** HLS/segment mode: sticky flag from the engine (chunks are segments). */
+const segMode = computed(() => props.task.segmentMode && hasSegments.value);
 /** Number of finished segments (segment mode encodes 2 = done). */
-const segDone = computed(() => props.task.chunks.filter((c) => c.downloaded >= 2).length);
+const segDone = computed(() =>
+  props.task.status === "completed"
+    ? props.task.chunks.length
+    : props.task.chunks.filter((c) => c.downloaded >= 2).length,
+);
 /** Segments currently being fetched (segment mode encodes 1 = fetching). */
 const segFetching = computed<Set<number>>(() => {
   const set = new Set<number>();
@@ -99,7 +103,11 @@ const segStrip = computed<
     }
     for (let i = 0; i < cols; i++) {
       cells[i].active = live[i] > 0 && finished[i] < covered[i];
-      cells[i].done = covered[i] > 0 && finished[i] === covered[i];
+      // A completed task is fully done even if the last progress sample
+      // predates the final segments.
+      cells[i].done =
+        props.task.status === "completed" ||
+        (covered[i] > 0 && finished[i] === covered[i]);
     }
     return { cells, cols };
   }
@@ -229,7 +237,8 @@ function onRemoveClick(e: MouseEvent): void {
       </div>
       <div class="stats">
         <span class="mono">
-          <template v-if="segMode">{{ fmtBytes(task.downloaded) }} · 分片 {{ segDone }}/{{ task.chunks.length }}</template>
+          <template v-if="segMode && unknown">{{ fmtBytes(task.downloaded) }} · 分片 {{ segDone }}/{{ task.chunks.length }}</template>
+          <template v-else-if="segMode">{{ fmtBytes(task.downloaded) }} / {{ fmtBytes(task.total) }} · {{ task.chunks.length }} 分片</template>
           <template v-else-if="unknown">{{ fmtBytes(task.downloaded) }}（大小未知）</template>
           <template v-else>{{ fmtBytes(task.downloaded) }} / {{ fmtBytes(task.total) }}</template>
         </span>

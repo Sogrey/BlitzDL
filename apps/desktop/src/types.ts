@@ -36,6 +36,8 @@ export interface TaskInfo {
   finishedAt: number | null;
   /** Live per-segment view (BitComet style); empty when unavailable. */
   chunks: ChunkProgress[];
+  /** True when chunks are HLS segments (one unit each), not byte ranges. */
+  segmentMode: boolean;
 }
 
 /** Resumable entry from `scan_resumables`. */
