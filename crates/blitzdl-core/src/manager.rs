@@ -15,7 +15,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-use crate::engine::{run_task, CancelToken, DownloadOptions, EngineEvent, Outcome};
+use crate::engine::{run_task, CancelToken, DownloadOptions, EngineEvent, Outcome, UNKNOWN_SIZE};
 use crate::meta::TaskMeta;
 use crate::throttle::Throttle;
 
@@ -543,7 +543,7 @@ fn patch_info(slot: &mut TaskSlot, ev: &EngineEvent) {
             if let Some(name) = Path::new(output).file_name() {
                 slot.info.filename = name.to_string_lossy().into_owned();
             }
-            if slot.info.total == 0 {
+            if slot.info.total == 0 || slot.info.total == UNKNOWN_SIZE {
                 slot.info.total = *bytes;
             }
             slot.info.speed_bps = 0;

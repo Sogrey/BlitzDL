@@ -376,6 +376,126 @@ async fn fmp4_init_segment_is_prepended() {
     assert_eq!(server.hits_of("/fmp4/init.mp4"), 1);
 }
 
+/// Progress events must carry per-segment chunks (one unit per segment)
+/// so the UI can render a segment-level strip while the byte total is
+/// unknown up front.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn progress_reports_per_segment_chunks() {
+    let segs: Vec<Vec<u8>> = (0..4).map(|i| pattern_data(1024 * 1024 + i * 1024)).collect();
+    let expected: Vec<u8> = segs.iter().flatten().cloned().collect();
+
+    let mut routes = Vec::new();
+    let seg_uris: Vec<String> = segs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            routes.push((format!("/progress/seg{i}.ts"), s.clone()));
+            format!("seg{i}.ts")
+        })
+        .collect();
+    routes.push((
+        "/progress/index.m3u8".into(),
+        media_playlist(&seg_uris, &[], true).into_bytes(),
+    ));
+    let server = HlsServer::new(routes);
+
+    let out = temp_output("progress.ts");
+    let mut opts = opts_for(&server.url("/progress/index.m3u8"), &out);
+    // Pace it so the task lives for a few progress ticks.
+    opts.speed_limit_bps = Some(1024 * 1024);
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let outcome = run_hls_download(&opts, tx, CancelToken::new())
+        .await
+        .unwrap();
+    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+
+    let mut saw_progress = false;
+    let mut saw_speed = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let EngineEvent::Progress {
+            total,
+            speed_bps,
+            chunks,
+            ..
+        } = ev
+        {
+            assert_eq!(
+                total,
+                blitzdl_core::engine::UNKNOWN_SIZE,
+                "HLS byte total is unknown up front"
+            );
+            assert_eq!(chunks.len(), 4, "one chunk per segment");
+            for c in &chunks {
+                assert_eq!(c.end - c.start, 2, "segment mode: two-unit span");
+                assert!(c.downloaded <= 2, "0=pending, 1=fetching, 2=done");
+            }
+            if speed_bps > 0 {
+                saw_speed = true;
+            }
+            saw_progress = true;
+        }
+    }
+    assert!(saw_progress, "no Progress event observed");
+    assert!(saw_speed, "HLS progress never reported a non-zero speed");
+    assert_eq!(std::fs::read(&out).unwrap(), expected);
+}
+
+/// Static partition: with 2 workers and 4 segments the regions are [0,2)
+/// and [2,4), so both regions start fetching at once — progress must show
+/// two segments marked 1 (fetching) from *different* regions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workers_partition_regions_and_report_fetching() {
+    let segs: Vec<Vec<u8>> = (0..4).map(|_| pattern_data(512 * 1024)).collect();
+    let mut routes = Vec::new();
+    let seg_uris: Vec<String> = segs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            routes.push((format!("/part/seg{i}.ts"), s.clone()));
+            format!("seg{i}.ts")
+        })
+        .collect();
+    routes.push((
+        "/part/index.m3u8".into(),
+        media_playlist(&seg_uris, &[], true).into_bytes(),
+    ));
+    let server = HlsServer::new(routes);
+
+    let out = temp_output("part.ts");
+    let mut opts = opts_for(&server.url("/part/index.m3u8"), &out);
+    opts.threads = 2;
+    // Pace it so both in-flight segments stay visible across ticks.
+    opts.speed_limit_bps = Some(512 * 1024);
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let outcome = run_hls_download(&opts, tx, CancelToken::new())
+        .await
+        .unwrap();
+    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+
+    let mut cross_region = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let EngineEvent::Progress { chunks, .. } = ev {
+            let live: Vec<u32> = chunks
+                .iter()
+                .filter(|c| c.downloaded == 1)
+                .map(|c| c.index)
+                .collect();
+            if let (Some(min), Some(max)) = (live.iter().min(), live.iter().max()) {
+                if live.len() >= 2 && max - min >= 2 {
+                    cross_region = true;
+                }
+            }
+        }
+    }
+    assert!(
+        cross_region,
+        "expected segments from different worker regions fetched concurrently"
+    );
+    assert_eq!(std::fs::read(&out).unwrap(), segs.concat());
+}
+
 /// A 4xx on a segment fails the task (no infinite retry loop).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn missing_segment_fails_task() {

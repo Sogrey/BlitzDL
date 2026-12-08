@@ -24,7 +24,9 @@ use aes::cipher::{generic_array::GenericArray, BlockDecryptMut, KeyIvInit};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-use crate::engine::{build_client, CancelToken, DownloadOptions, EngineEvent, Outcome, UNKNOWN_SIZE};
+use crate::engine::{
+    build_client, CancelToken, ChunkProgress, DownloadOptions, EngineEvent, Outcome, UNKNOWN_SIZE,
+};
 use crate::error::{Error, Result};
 use crate::throttle::Throttle;
 
@@ -355,6 +357,19 @@ pub async fn run_hls_download(
     // ---- concurrent segment fetch loop -----------------------------------------
     let done_bytes = Arc::new(AtomicU64::new(0));
     let done_count = Arc::new(AtomicU64::new(0));
+    // Per-segment state for the UI strip: 0 = pending, 1 = fetching, 2 = done.
+    let seg_state = Arc::new(std::sync::Mutex::new(vec![0u8; total_segments]));
+    // Pre-scan the parts dir so resumed segments show up as done immediately
+    // (and the byte counter starts where the previous run stopped).
+    for i in 0..total_segments {
+        if let Ok(m) = tokio::fs::metadata(parts_dir.join(seg_file_name(i))).await {
+            if m.len() > 0 {
+                seg_state.lock().unwrap()[i] = 2;
+                done_bytes.fetch_add(m.len(), Ordering::Relaxed);
+                done_count.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
     let seg_list: Vec<(usize, Segment)> = playlist
         .segments
         .iter()
@@ -365,10 +380,15 @@ pub async fn run_hls_download(
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (fail_tx, mut fail_rx) = mpsc::unbounded_channel::<Error>();
     let workers = opts.threads.max(1) as usize;
-    let next_idx = Arc::new(AtomicU64::new(0));
+
+    // Static partition + work stealing: worker `w` owns the contiguous
+    // slice [w*per, (w+1)*per) so all regions start downloading at once
+    // (visibly parallel on the segment strip); a worker that finishes its
+    // slice first steals pending segments from anywhere else.
+    let per = total_segments.div_ceil(workers);
 
     let mut handles = Vec::with_capacity(workers);
-    for _ in 0..workers {
+    for w in 0..workers {
         let client = client.clone();
         let opts = opts.clone();
         let throttle = throttle.clone();
@@ -378,20 +398,24 @@ pub async fn run_hls_download(
         let aes_key = aes_key.clone();
         let done_bytes = Arc::clone(&done_bytes);
         let done_count = Arc::clone(&done_count);
-        let next_idx = Arc::clone(&next_idx);
+        let seg_state = Arc::clone(&seg_state);
         let stop = Arc::clone(&stop);
         let fail_tx = fail_tx.clone();
         handles.push(tokio::spawn(async move {
-            loop {
+            // 1) own region, in order
+            let start = (w * per).min(total_segments);
+            let end = ((w + 1) * per).min(total_segments);
+            for i in start..end {
                 if cancel.is_cancelled() || stop.load(Ordering::Relaxed) {
                     return Ok(());
                 }
-                let idx = next_idx.fetch_add(1, Ordering::SeqCst) as usize;
-                let Some((i, seg)) = seg_list.get(idx) else { return Ok(()) };
-                let i = *i;
-                let seg = seg.clone();
-                if let Err(e) = download_segment(
-                    &client, &opts, &throttle, &cancel, &parts_dir, &seg_file_name(i), &seg, &aes_key,
+                if !try_claim(&seg_state, i) {
+                    continue; // finished earlier or stolen
+                }
+                let Some((_, seg)) = seg_list.get(i) else { continue };
+                if let Err(e) = fetch_segment(
+                    &client, &opts, &throttle, &cancel, &parts_dir, i, seg, &aes_key,
+                    &seg_state, &done_bytes, &done_count,
                 )
                 .await
                 {
@@ -399,10 +423,31 @@ pub async fn run_hls_download(
                     stop.store(true, Ordering::Relaxed);
                     return Ok(());
                 }
-                let f = tokio::fs::metadata(parts_dir.join(seg_file_name(i))).await;
-                if let Ok(m) = f {
-                    done_bytes.fetch_add(m.len(), Ordering::Relaxed);
-                    done_count.fetch_add(1, Ordering::Relaxed);
+            }
+
+            // 2) help others: steal the lowest still-pending segment
+            loop {
+                if cancel.is_cancelled() || stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let stolen = {
+                    let st = seg_state.lock().unwrap();
+                    st.iter().position(|&s| s == 0)
+                };
+                let Some(i) = stolen else { return Ok(()) }; // nothing left
+                if !try_claim(&seg_state, i) {
+                    continue; // lost the race, look again
+                }
+                let Some((_, seg)) = seg_list.get(i) else { continue };
+                if let Err(e) = fetch_segment(
+                    &client, &opts, &throttle, &cancel, &parts_dir, i, seg, &aes_key,
+                    &seg_state, &done_bytes, &done_count,
+                )
+                .await
+                {
+                    let _ = fail_tx.send(e);
+                    stop.store(true, Ordering::Relaxed);
+                    return Ok(());
                 }
             }
         }));
@@ -411,6 +456,7 @@ pub async fn run_hls_download(
 
     // Progress ticker while workers run (clone the Arcs for the task).
     let done_bytes_tick = Arc::clone(&done_bytes);
+    let seg_state_tick = Arc::clone(&seg_state);
     let ev_tx = events.clone();
     let ticker = tokio::spawn(async move {
         let done_bytes = done_bytes_tick;
@@ -418,20 +464,46 @@ pub async fn run_hls_download(
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_bytes = 0u64;
         let mut last_t = Instant::now();
+        let mut ema_speed = 0f64;
         loop {
             interval.tick().await;
             let d = done_bytes.load(Ordering::Relaxed);
             let now = Instant::now();
-            let speed = ((d.saturating_sub(last_bytes)) as f64
-                / now.duration_since(last_t).as_secs_f64().max(1e-9)) as u64;
+            let dt = now.duration_since(last_t).as_secs_f64().max(1e-9);
+            let inst = (d.saturating_sub(last_bytes)) as f64 / dt;
+            // Segment completions are bursty (one big jump per finished
+            // segment); smooth so the UI never shows a flat zero between
+            // two completions.
+            ema_speed = if ema_speed <= 0.0 {
+                inst
+            } else {
+                ema_speed * 0.55 + inst * 0.45
+            };
             last_bytes = d;
             last_t = now;
+            // Per-segment strip state: one "cell" per segment — position ==
+            // index, length == 1 — so the UI can render a segment-level bar
+            // even though the final byte size is unknown up front.
+            let states = seg_state_tick.lock().unwrap().clone();
+            let chunks: Vec<ChunkProgress> = states
+                .iter()
+                .enumerate()
+                .map(|(i, &st)| ChunkProgress {
+                    index: i as u32,
+                    // Segment mode: a two-unit span encodes three states —
+                    // 0 = pending, 1 = fetching, 2 = done.
+                    start: (i as u64) * 2,
+                    end: (i as u64) * 2 + 2,
+                    downloaded: u64::from(st.min(2)),
+                })
+                .collect();
+            let fetching = states.iter().filter(|&&s| s == 1).count() as u32;
             let _ = ev_tx.send(EngineEvent::Progress {
                 downloaded: d,
                 total: UNKNOWN_SIZE,
-                speed_bps: speed,
-                active_workers: 1,
-                chunks: Vec::new(),
+                speed_bps: ema_speed as u64,
+                active_workers: fetching.max(1),
+                chunks,
             });
         }
     });
@@ -511,33 +583,32 @@ pub async fn run_hls_download(
     assemble(&parts_dir, &tmp_ts, playlist.init.as_ref(), total_segments).await?;
 
     if is_mp4 {
-        match remux_mp4(&tmp_ts, &output).await {
-            Ok(true) => {
-                let _ = tokio::fs::remove_file(&tmp_ts).await;
-                let _ = tokio::fs::remove_dir_all(&parts_dir).await;
-            }
-            Ok(false) => {
-                // No ffmpeg: keep the .ts next to the wanted .mp4 path.
-                let fallback = output.with_extension("ts");
-                let _ = tokio::fs::rename(&tmp_ts, &fallback).await;
-                let _ = tokio::fs::remove_dir_all(&parts_dir).await;
-                let bytes = tokio::fs::metadata(&fallback).await.map(|m| m.len()).unwrap_or(0);
-                let _ = events.send(EngineEvent::Completed {
-                    output: fallback.display().to_string(),
-                    bytes,
-                    elapsed_ms: started.elapsed().as_millis(),
-                    checksum_ok: true,
-                });
-                return Ok(Outcome::Completed {
-                    output: fallback,
-                    bytes,
-                    checksum_ok: true,
-                });
-            }
-            Err(e) => {
-                let _ = events.send(EngineEvent::Failed { error: e.to_string() });
-                return Err(e);
-            }
+        let remuxed = matches!(remux_mp4(&tmp_ts, &output).await, Ok(true));
+        if remuxed {
+            let _ = tokio::fs::remove_file(&tmp_ts).await;
+            let _ = tokio::fs::remove_dir_all(&parts_dir).await;
+        } else {
+            // No ffmpeg — or a trimmed/broken build (IDE- and app-bundled
+            // ffmpeg binaries are often stripped of decoders, which makes
+            // stream copy fail on the AAC track). Keep the joined stream
+            // next to the wanted `.mp4` path instead of failing the task.
+            let fallback = output.with_extension("ts");
+            // drop the empty/partial container the failed remux left behind
+            let _ = tokio::fs::remove_file(&output).await;
+            let _ = tokio::fs::rename(&tmp_ts, &fallback).await;
+            let _ = tokio::fs::remove_dir_all(&parts_dir).await;
+            let bytes = tokio::fs::metadata(&fallback).await.map(|m| m.len()).unwrap_or(0);
+            let _ = events.send(EngineEvent::Completed {
+                output: fallback.display().to_string(),
+                bytes,
+                elapsed_ms: started.elapsed().as_millis(),
+                checksum_ok: true,
+            });
+            return Ok(Outcome::Completed {
+                output: fallback,
+                bytes,
+                checksum_ok: true,
+            });
         }
     } else {
         let _ = tokio::fs::rename(&tmp_ts, &output).await;
@@ -635,6 +706,54 @@ async fn fetch_bytes(
     let bytes = resp.bytes().await?;
     throttle.acquire(bytes.len()).await;
     Ok(bytes.to_vec())
+}
+
+/// Claim a pending segment (0 → 1, "fetching"). False when it is already
+/// being fetched by another worker or finished.
+fn try_claim(state: &std::sync::Mutex<Vec<u8>>, i: usize) -> bool {
+    let mut st = state.lock().unwrap();
+    if st.get(i) == Some(&0) {
+        st[i] = 1;
+        true
+    } else {
+        false
+    }
+}
+
+/// Download one claimed segment, then mark it done and account its bytes.
+#[allow(clippy::too_many_arguments)]
+async fn fetch_segment(
+    client: &reqwest::Client,
+    opts: &DownloadOptions,
+    throttle: &Throttle,
+    cancel: &CancelToken,
+    parts_dir: &Path,
+    i: usize,
+    seg: &Segment,
+    aes_key: &Option<Vec<u8>>,
+    seg_state: &std::sync::Mutex<Vec<u8>>,
+    done_bytes: &AtomicU64,
+    done_count: &AtomicU64,
+) -> Result<()> {
+    download_segment(
+        client,
+        opts,
+        throttle,
+        cancel,
+        parts_dir,
+        &seg_file_name(i),
+        seg,
+        aes_key,
+    )
+    .await?;
+    if let Some(slot) = seg_state.lock().unwrap().get_mut(i) {
+        *slot = 2; // done
+    }
+    if let Ok(m) = tokio::fs::metadata(parts_dir.join(seg_file_name(i))).await {
+        done_bytes.fetch_add(m.len(), Ordering::Relaxed);
+        done_count.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
