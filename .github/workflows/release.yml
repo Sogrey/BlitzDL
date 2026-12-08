@@ -145,9 +145,10 @@ jobs:
         run: |
           mkdir -p dist-desktop
           # Workspace builds put bundles under <repo>/target/release/bundle.
-          find target/release/bundle -type f \
-            \( -name "*.exe" -o -name "*.msi" -o -name "*.deb" -o -name "*.AppImage" -o -name "*.dmg" \) \
-            -exec cp {} dist-desktop/ \; 2>/dev/null || true
+          # Only collect OUR bundles: tauri leaves linuxdeploy tooling
+          # AppImages next to the real bundle — they must not ship.
+          find target/release/bundle -type f -name "BlitzDL*" \
+            -exec cp {} dist-desktop/ \;
           ls -la dist-desktop
 
       - name: Upload artifact

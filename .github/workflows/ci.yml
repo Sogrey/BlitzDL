@@ -31,7 +31,10 @@ jobs:
         uses: swatinem/rust-cache@v2
 
       - name: Build workspace
-        run: cargo build --workspace --locked
+        # Exclude blitzdl-desktop: building the Tauri GUI needs GTK/
+        # webkit2gtk system libs on Linux. The desktop app is built (and
+        # smoke-verified) by the Release workflow's desktop job instead.
+        run: cargo build --workspace --locked --exclude blitzdl-desktop
 
       - name: Run tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --exclude blitzdl-desktop
