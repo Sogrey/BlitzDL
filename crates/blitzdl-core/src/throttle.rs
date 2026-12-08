@@ -104,25 +104,31 @@ impl Throttle {
 
     /// Wait until `bytes` tokens are granted. With an unlimited bucket this
     /// is a cheap lock-free-ish fast path.
+    ///
+    /// A request may be **larger than the one-second bucket capacity**
+    /// (e.g. a 1 MiB chunk under a 512 KB/s limit): tokens are then taken
+    /// in successive refills instead of waiting for an impossible sum.
     pub async fn acquire(&self, bytes: usize) {
-        loop {
-            if bytes == 0 {
-                return;
-            }
+        let mut remaining = bytes as f64;
+        while remaining > 0.0 {
             let wait = {
                 let mut st = self.inner.state.lock().unwrap();
                 if st.rate == 0 {
                     return; // unlimited fast path
                 }
-                let now = tokio::time::Instant::now();
-                st.refill(now);
-                let need = bytes as f64;
-                if st.tokens >= need {
-                    st.tokens -= need;
+                st.refill(tokio::time::Instant::now());
+                if st.tokens > 0.0 {
+                    let take = st.tokens.min(remaining);
+                    st.tokens -= take;
+                    remaining -= take;
+                }
+                if remaining <= 0.0 {
                     None
                 } else {
-                    let deficit = need - st.tokens;
-                    let secs = (deficit / st.rate as f64).max(0.001);
+                    // Bucket caps at one second of rate; sleep just enough to
+                    // earn the next slice (never more than the cap).
+                    let cap = st.rate as f64;
+                    let secs = (remaining.min(cap) / st.rate as f64).max(0.001);
                     Some(Duration::from_secs_f64(secs))
                 }
             };
@@ -175,6 +181,18 @@ mod tests {
         t2.set_rate(0); // stays unlimited
         t.acquire(1 << 30).await;
         t2.acquire(1 << 30).await;
+    }
+
+    #[tokio::test]
+    async fn acquire_can_exceed_one_second_bucket() {
+        // A request larger than one second of rate (the bucket capacity)
+        // must complete instead of waiting for an impossible sum.
+        let t = Throttle::with_rate(1_000_000); // 1 MB/s, 1 MB bucket
+        let start = std::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(5), t.acquire(1_200_000))
+            .await
+            .expect("acquire must not hang when bytes > bucket capacity");
+        assert!(start.elapsed() >= Duration::from_millis(1000));
     }
 
     #[tokio::test(start_paused = true)]
