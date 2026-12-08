@@ -4,7 +4,7 @@
 
 **BlitzDL — A fast, free multithreaded downloader written in Rust.**
 
-Cross-platform CLI + Desktop (Tauri 2) · Parallel chunked download · Resume · Speed limit · Checksum · Proxy
+Cross-platform CLI + Desktop (Tauri 2) · Parallel chunked download · Resume · Speed limit · Checksum · Proxy · HLS video (m3u8 → mp4)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
@@ -26,9 +26,11 @@ runtime, no telemetry.
 
 - ✅ Multithreaded chunked HTTP(S) download (`Range` requests)
 - ✅ Resume interrupted downloads (`.blitzdl.json` sidecar + `If-Range` change detection)
+- ✅ HLS video download (m3u8): master playlists, AES-128 decryption, fMP4 init, concurrent segment fetch, resume, ffmpeg remux to mp4 (falls back to `.ts` without ffmpeg)
+- ✅ Video page auto-resolve: HTML sniffing for embedded media, managed [yt-dlp](https://github.com/yt-dlp/yt-dlp) fallback (auto-downloaded on first use, no manual install)
 - ✅ Per-task and global speed limiting (shared async token bucket)
 - ✅ Checksum verification (MD5 / SHA-1 / SHA-256, streamed hashing)
-- ✅ Proxy support (`http://` / `https://` / `socks5://`)
+- ✅ Proxy support (`http://` / `https://` / `socks5://`) — also applied to the yt-dlp fallback
 - ✅ Batch download from a URL list file
 - ✅ Automatic single-stream fallback for servers without `Range`
 - ✅ Custom headers / User-Agent
@@ -75,6 +77,13 @@ pnpm tauri dev
 # Basic download (8 threads by default, saved into the current directory)
 blitzdl https://example.com/file.zip
 
+# HLS video: m3u8 → mp4 (ffmpeg remux; without ffmpeg a playable .ts is kept)
+blitzdl -o video.mp4 https://example.com/stream/master.m3u8
+
+# A video page link: BlitzDL sniffs the HTML for media links and falls
+# back to a managed yt-dlp (auto-downloaded on first use) when needed
+blitzdl https://www.some-video-site.com/watch/12345
+
 # Specify output file or directory
 blitzdl -o output.zip https://example.com/file.zip
 
@@ -119,6 +128,7 @@ second Ctrl+C force-quits.
 -r, --resume <META>    Resume from `.blitzdl.json` sidecar(s)
 -S, --segments         BitComet/Thunder style segment view
     --no-resume        Force a fresh download
+    --no-ytdlp         Disable the managed yt-dlp fallback for video pages
     --ipv6             Prefer IPv6 (default prefers IPv4)
     --any-ip           Use OS resolver ordering (happy-eyeballs)
 -q, --quiet            No progress bars, only result lines
@@ -142,6 +152,13 @@ second Ctrl+C force-quits.
    remote file: it restarts from zero instead.
 4. **Finalize** — sync, optional checksum verification, sidecar cleanup.
 
+For `m3u8` links the task flows through a dedicated HLS pipeline instead:
+master playlists are resolved to the highest-bandwidth variant; segments are
+fetched concurrently (AES-128 decrypted and fMP4 init segments handled),
+staged into a `<output>.parts/` directory that doubles as the resume state,
+then concatenated and remuxed with `ffmpeg -c copy` when the output is
+`*.mp4`. Live streams (no `#EXT-X-ENDLIST`) are rejected — VOD only.
+
 ## Roadmap
 
 - [x] Range chunk download
@@ -152,7 +169,10 @@ second Ctrl+C force-quits.
 - [x] Checksum verify (MD5 / SHA-1 / SHA-256)
 - [x] Proxy support
 - [x] Batch download
+- [x] HLS video download (m3u8 → mp4, AES-128, fMP4, resume)
+- [x] Video page auto-resolve (HTML sniffing + managed yt-dlp fallback)
 - [x] Multi-platform CI/CD (tag `v*` → GitHub Release with CLI binaries + desktop installers)
+- [ ] Live stream recording (HLS without `ENDLIST`)
 - [ ] Task list persistence across desktop restarts
 - [ ] Browser clipboard / deep-link integration
 - [ ] Torrent / Metalink (via external helpers)
@@ -182,4 +202,4 @@ marked as pre-releases.
 
 MIT © [Sogrey](https://github.com/Sogrey)
 
-
+> AI生成

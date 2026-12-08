@@ -4,7 +4,7 @@
 
 **BlitzDL — 一个用 Rust 编写的快速、免费的多线程下载器。**
 
-跨平台 CLI + 桌面端（Tauri 2）· 多线程分块下载 · 断点续传 · 限速 · 校验 · 代理
+跨平台 CLI + 桌面端（Tauri 2）· 多线程分块下载 · 断点续传 · 限速 · 校验 · 代理 · HLS 视频下载（m3u8 → mp4）
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
@@ -24,9 +24,11 @@ BlitzDL 是一个开源下载器，提供**多线程分块下载与断点续传*
 
 - ✅ 多线程 HTTP(S) 分块下载（`Range` 请求）
 - ✅ 断点续传（`.blitzdl.json` 边车文件 + `If-Range` 资源变更检测）
+- ✅ HLS 视频下载（m3u8）：master 多码率清单、AES-128 解密、fMP4 init 分片、分片并发、断点续传，ffmpeg 自动转封装为 mp4（无 ffmpeg 时保留可播放的 `.ts`）
+- ✅ 视频页自动解析：HTML 嗅探内嵌媒体链接，内置托管 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 兑底（首次使用自动下载，无需手动安装）
 - ✅ 任务级与全局限速（共享异步令牌桶，运行期热调）
 - ✅ 校验（MD5 / SHA-1 / SHA-256，流式哈希）
-- ✅ 代理支持（`http://` / `https://` / `socks5://`）
+- ✅ 代理支持（`http://` / `https://` / `socks5://`，同步作用于 yt-dlp 兑底）
 - ✅ 从 URL 列表文件批量下载
 - ✅ 无 `Range` 服务器自动单流回退
 - ✅ 自定义请求头 / User-Agent
@@ -73,6 +75,13 @@ pnpm tauri dev
 # 基本下载（默认 8 线程，保存到当前目录）
 blitzdl https://example.com/file.zip
 
+# HLS 视频：m3u8 → mp4（有 ffmpeg 自动转封装；无 ffmpeg 保留可播放的 .ts）
+blitzdl -o video.mp4 https://example.com/stream/master.m3u8
+
+# 直接粘视频页链接：自动嗅探页面内的媒体链接，嗅探不到时
+# 兑底调用内置托管的 yt-dlp（首次使用自动下载）
+blitzdl https://www.some-video-site.com/watch/12345
+
 # 指定输出文件或目录
 blitzdl -o output.zip https://example.com/file.zip
 
@@ -116,6 +125,7 @@ blitzdl -H "Authorization: Bearer xxx" https://example.com/file.zip
 -r, --resume <META>    从 `.blitzdl.json` 恢复任务
 -S, --segments         BitComet/迅雷风格分段视图
     --no-resume        强制全新下载
+    --no-ytdlp         禁用视频页的 yt-dlp 兑底解析
     --ipv6             偏好 IPv6（默认偏好 IPv4）
     --any-ip           使用系统解析顺序（happy-eyeballs）
 -q, --quiet            不显示进度条，只输出结果行
@@ -136,6 +146,11 @@ blitzdl -H "Authorization: Bearer xxx" https://example.com/file.zip
    `If-Range` 确保续传不会混入已变更的远端数据：检测到变更则整体重下。
 4. **收尾** — 同步落盘、可选校验、清理边车文件。
 
+对于 `m3u8` 链接，任务改走专用 HLS 管线：master 清单选最高码率变体；分片并发下载（处理
+AES-128 解密与 fMP4 init 分片），暂存到兼作断点状态的 `<输出>.parts/` 目录，最后拼接，
+输出名为 `*.mp4` 时调用 `ffmpeg -c copy` 转封装。直播流（无 `#EXT-X-ENDLIST`）
+不支持，仅支持点播（VOD）。
+
 ## 路线图
 
 - [x] Range 分块下载
@@ -146,7 +161,10 @@ blitzdl -H "Authorization: Bearer xxx" https://example.com/file.zip
 - [x] 校验（MD5 / SHA-1 / SHA-256）
 - [x] 代理支持
 - [x] 批量下载
+- [x] HLS 视频下载（m3u8 → mp4，AES-128、fMP4、断点续传）
+- [x] 视频页自动解析（HTML 嗅探 + 内置 yt-dlp 兑底）
 - [x] 多平台 CI/CD（tag `v*` → GitHub Release：CLI 多平台二进制 + 桌面端安装包）
+- [ ] 直播流录制（无 `ENDLIST` 的 HLS）
 - [ ] 桌面端重启后的任务列表持久化
 - [ ] 浏览器剪贴板 / 深度链接集成
 - [ ] 种子 / Metalink（借助外部工具）
@@ -175,4 +193,4 @@ x86_64 glibc/musl、Windows x64、macOS x64/ARM64；桌面端：NSIS `.exe`、
 
 MIT © [Sogrey](https://github.com/Sogrey)
 
-
+> AI生成
