@@ -412,8 +412,44 @@ impl SegView {
 }
 
 /// Render one `█`-style segment strip: the whole file width maps to 40
-/// cells; every chunk paints its completed slice.
+/// cells; every chunk paints its completed slice. In segment mode
+/// (`total` unknown, one unit per chunk) chunks aggregate into cells with
+/// three states: finished / fetching / pending.
 fn render_strip(chunks: &[blitzdl_core::manager::ChunkProgress], total: u64, cells: usize) -> String {
+    let seg_mode = total == UNKNOWN_SIZE || total == 0;
+    if seg_mode {
+        let n = chunks.len();
+        if n == 0 {
+            return "·".repeat(cells);
+        }
+        let mut covered = vec![0usize; cells];
+        let mut finished = vec![0usize; cells];
+        let mut live = vec![0usize; cells];
+        for c in chunks {
+            let s = ((c.index as usize) * cells / n).min(cells - 1);
+            let e = (((c.index as usize) + 1) * cells / n).min(cells).max(s + 1);
+            for i in s..e {
+                covered[i] += 1;
+                if c.downloaded >= 2 {
+                    finished[i] += 1;
+                } else if c.downloaded == 1 {
+                    live[i] += 1;
+                }
+            }
+        }
+        let mut buf = String::with_capacity(cells);
+        for i in 0..cells {
+            buf.push(if covered[i] > 0 && finished[i] == covered[i] {
+                '█'
+            } else if live[i] > 0 {
+                '▒'
+            } else {
+                '·'
+            });
+        }
+        return buf;
+    }
+    let total = if total == 0 { chunks.len() as u64 } else { total };
     if total == 0 || chunks.is_empty() {
         return "·".repeat(cells);
     }
@@ -432,6 +468,11 @@ fn render_strip(chunks: &[blitzdl_core::manager::ChunkProgress], total: u64, cel
     buf.into_iter().collect()
 }
 
+/// Segments done / total (segment mode: 2 = finished, 1 = fetching).
+fn seg_done_count(chunks: &[blitzdl_core::manager::ChunkProgress]) -> usize {
+    chunks.iter().filter(|c| c.downloaded >= 2).count()
+}
+
 fn update_seg_view(views: &HashMap<u64, SegView>, info: &TaskInfo) {
     let Some(v) = views.get(&info.id) else {
         return;
@@ -442,7 +483,13 @@ fn update_seg_view(views: &HashMap<u64, SegView>, info: &TaskInfo) {
         }
         TaskStatus::Downloading | TaskStatus::Verifying => {
             let unknown = info.total == 0 || info.total == UNKNOWN_SIZE;
-            let pct = if unknown {
+            // HLS/segment tasks: total bytes unknown, chunks are segments.
+            let seg_mode = unknown && !info.chunks.is_empty();
+            let seg_done = seg_done_count(&info.chunks);
+            let seg_total = info.chunks.len();
+            let pct = if seg_mode {
+                (seg_done as f64 / seg_total.max(1) as f64) * 100.0
+            } else if unknown {
                 0.0f64
             } else {
                 (info.downloaded as f64 / info.total as f64) * 100.0
@@ -458,27 +505,65 @@ fn update_seg_view(views: &HashMap<u64, SegView>, info: &TaskInfo) {
             } else {
                 "下载中".to_string()
             };
+            let amount = if seg_mode {
+                format!("分片 {}/{}", seg_done, seg_total)
+            } else if unknown {
+                format!("{} / ?", util::fmt_bytes(info.downloaded))
+            } else {
+                format!("{} / {}", util::fmt_bytes(info.downloaded), util::fmt_bytes(info.total))
+            };
             v.total.set_message(format!(
-                "{} {}  {}/{}  {}/s  ETA {}  [{}] {}线程",
+                "{} {}  {}  {}/s  ETA {}  [{}] {}线程",
                 info.filename,
                 format_args!("{:5.1}%", pct),
-                util::fmt_bytes(info.downloaded),
-                if unknown { "?".to_string() } else { util::fmt_bytes(info.total) },
+                amount,
                 util::fmt_bytes(info.speed_bps),
                 eta,
                 status_label,
                 info.threads,
             ));
             v.strip.set_message(format!(
-                "  {}  分段视图",
-                render_strip(&info.chunks, info.total, 40)
+                "  {}  {}",
+                render_strip(&info.chunks, info.total, 40),
+                if seg_mode { "分片视图" } else { "分段视图" },
             ));
+            // Fetching segments are marked 1 by the engine (2 = done).
+            let fetching: std::collections::HashSet<usize> = if seg_mode {
+                info.chunks
+                    .iter()
+                    .filter(|c| c.downloaded == 1)
+                    .map(|c| c.index as usize)
+                    .collect()
+            } else {
+                std::collections::HashSet::new()
+            };
             for (i, line) in v.lines.iter().enumerate() {
-                let Some(c) = info.chunks.get(i) else {
-                    line.set_message(format!("  线程{:>2} —", i + 1));
+                // Segment mode: each row tracks the i-th *pending* segment, so
+                // finished ones scroll out instead of freezing the view.
+                let chunk = if seg_mode {
+                    info.chunks.iter().filter(|c| c.downloaded < 2).nth(i)
+                } else {
+                    info.chunks.get(i)
+                };
+                let Some(c) = chunk else {
+                    let label = if seg_mode {
+                        format!("分片{:>2}", i + 1)
+                    } else {
+                        format!("线程{:>2}", i + 1)
+                    };
+                    line.set_message(format!("  {} {}", label, if seg_mode { "—  全部完成" } else { "—" }));
                     continue;
                 };
                 let chunk_len = c.end.saturating_sub(c.start);
+                if seg_mode {
+                    let state = if fetching.contains(&(c.index as usize)) {
+                        "下载中"
+                    } else {
+                        "等待"
+                    };
+                    line.set_message(format!("  分片{:>2}  {}  {}", c.index + 1, state, util::fmt_bytes(info.downloaded)));
+                    continue;
+                }
                 let state = if c.downloaded >= chunk_len {
                     "已完成"
                 } else if info.status == TaskStatus::Downloading {
@@ -568,6 +653,13 @@ fn active_style(total: u64) -> ProgressStyle {
     }
 }
 
+/// Segment-mode bar: position = finished segments, length = segment count.
+fn seg_style() -> ProgressStyle {
+    ProgressStyle::with_template("{spinner:.yellow} {wide_msg} {bar:26.yellow/black} {pos}/{len} {bytes_per_sec}")
+        .unwrap_or_else(|_| ProgressStyle::default_bar())
+        .progress_chars("##>-")
+}
+
 fn update_bar(bars: &HashMap<u64, ProgressBar>, info: &TaskInfo, manager: &DownloadManager) {
     let Some(bar) = bars.get(&info.id) else {
         return;
@@ -578,7 +670,19 @@ fn update_bar(bars: &HashMap<u64, ProgressBar>, info: &TaskInfo, manager: &Downl
             bar.set_message(format!("{} [{}]", info.filename, "解析中"));
         }
         TaskStatus::Downloading => {
-            if info.total != 0 && info.total != UNKNOWN_SIZE {
+            let unknown = info.total == 0 || info.total == UNKNOWN_SIZE;
+            if unknown && !info.chunks.is_empty() {
+                // HLS segment mode: the bar tracks finished segments.
+                let seg_done = seg_done_count(&info.chunks);
+                let seg_total = info.chunks.len();
+                bar.set_style(seg_style());
+                bar.set_length(seg_total as u64);
+                bar.set_position(seg_done as u64);
+                bar.set_message(format!(
+                    "{} [分片 {}/{} · {}线程]",
+                    info.filename, seg_done, seg_total, info.threads
+                ));
+            } else if !unknown {
                 bar.set_style(active_style(info.total));
                 bar.set_length(info.total);
                 bar.set_position(info.downloaded);
