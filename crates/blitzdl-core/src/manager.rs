@@ -97,6 +97,11 @@ pub struct TaskInfo {
     /// Live per-segment view (BitComet style); empty when unavailable.
     #[serde(default)]
     pub chunks: Vec<ChunkProgress>,
+    /// True when `chunks` are HLS *segments* (one unit each) instead of byte
+    /// ranges. Sticky once set: the byte total gets backfilled on completion,
+    /// but the strip must keep rendering the segment view.
+    #[serde(default)]
+    pub segment_mode: bool,
 }
 
 /// Events broadcast to subscribers (CLI renderer, desktop forwarder).
@@ -230,6 +235,7 @@ impl DownloadManager {
             updated_at: now_ms(),
             finished_at: None,
             chunks: Vec::new(),
+            segment_mode: false,
         };
 
         let handle = spawn_pump(Arc::clone(&self.inner), id, opts.clone(), cancel.clone());
@@ -501,6 +507,7 @@ fn patch_info(slot: &mut TaskSlot, ev: &EngineEvent) {
             slot.info.supports_range = *supports_range;
             slot.info.resumed = *resumed;
             slot.info.threads = *threads;
+            slot.info.segment_mode = false; // fresh run
             // Keep a user-visible per-task limit only if it was their own.
             if slot.info.speed_limit_bps.is_none() {
                 slot.info.speed_limit_bps = *limit_bps;
@@ -528,6 +535,11 @@ fn patch_info(slot: &mut TaskSlot, ev: &EngineEvent) {
                     downloaded: c.downloaded,
                 })
                 .collect();
+            // Sticky: an HLS task keeps the segment view even after the
+            // real byte total is backfilled on completion.
+            if *total == UNKNOWN_SIZE && !chunks.is_empty() {
+                slot.info.segment_mode = true;
+            }
         }
         EngineEvent::Verifying { algorithm } => {
             slot.info.status = TaskStatus::Verifying;
@@ -545,6 +557,13 @@ fn patch_info(slot: &mut TaskSlot, ev: &EngineEvent) {
             }
             if slot.info.total == 0 || slot.info.total == UNKNOWN_SIZE {
                 slot.info.total = *bytes;
+            }
+            // Final flush: the last progress sample may predate the last
+            // finished segment — mark the whole segment view done.
+            if slot.info.segment_mode {
+                for c in &mut slot.info.chunks {
+                    c.downloaded = 2;
+                }
             }
             slot.info.speed_bps = 0;
             slot.info.error = None;

@@ -411,12 +411,14 @@ impl SegView {
     }
 }
 
-/// Render one `█`-style segment strip: the whole file width maps to 40
-/// cells; every chunk paints its completed slice. In segment mode
-/// (`total` unknown, one unit per chunk) chunks aggregate into cells with
-/// three states: finished / fetching / pending.
-fn render_strip(chunks: &[blitzdl_core::manager::ChunkProgress], total: u64, cells: usize) -> String {
-    let seg_mode = total == UNKNOWN_SIZE || total == 0;
+/// Render one `█`-style segment strip. In segment mode (`seg_mode`) chunks
+/// aggregate into cells with three states: finished / fetching / pending.
+fn render_strip(
+    chunks: &[blitzdl_core::manager::ChunkProgress],
+    total: u64,
+    cells: usize,
+    seg_mode: bool,
+) -> String {
     if seg_mode {
         let n = chunks.len();
         if n == 0 {
@@ -483,8 +485,8 @@ fn update_seg_view(views: &HashMap<u64, SegView>, info: &TaskInfo) {
         }
         TaskStatus::Downloading | TaskStatus::Verifying => {
             let unknown = info.total == 0 || info.total == UNKNOWN_SIZE;
-            // HLS/segment tasks: total bytes unknown, chunks are segments.
-            let seg_mode = unknown && !info.chunks.is_empty();
+            // HLS/segment tasks keep the segment view even after completion.
+            let seg_mode = info.segment_mode && !info.chunks.is_empty();
             let seg_done = seg_done_count(&info.chunks);
             let seg_total = info.chunks.len();
             let pct = if seg_mode {
@@ -524,7 +526,7 @@ fn update_seg_view(views: &HashMap<u64, SegView>, info: &TaskInfo) {
             ));
             v.strip.set_message(format!(
                 "  {}  {}",
-                render_strip(&info.chunks, info.total, 40),
+                render_strip(&info.chunks, info.total, 40, seg_mode),
                 if seg_mode { "分片视图" } else { "分段视图" },
             ));
             // Fetching segments are marked 1 by the engine (2 = done).
@@ -671,7 +673,7 @@ fn update_bar(bars: &HashMap<u64, ProgressBar>, info: &TaskInfo, manager: &Downl
         }
         TaskStatus::Downloading => {
             let unknown = info.total == 0 || info.total == UNKNOWN_SIZE;
-            if unknown && !info.chunks.is_empty() {
+            if info.segment_mode && !info.chunks.is_empty() {
                 // HLS segment mode: the bar tracks finished segments.
                 let seg_done = seg_done_count(&info.chunks);
                 let seg_total = info.chunks.len();
