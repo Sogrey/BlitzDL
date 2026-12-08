@@ -19,8 +19,12 @@ sha2 = { workspace = true }
 sha1 = { workspace = true }
 md-5 = { workspace = true }
 hex = { workspace = true }
+aes = { workspace = true }
+cbc = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
+aes = { workspace = true }
+cbc = { workspace = true }

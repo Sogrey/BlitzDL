@@ -245,6 +245,9 @@ pub struct DownloadOptions {
     pub connect_timeout: Duration,
     /// Total-time budget per request (generous: body streaming may take long).
     pub request_timeout: Duration,
+    /// Allow the managed yt-dlp fallback when a URL turns out to be a video
+    /// page with no media link in its markup (auto-downloads the binary).
+    pub allow_ytdlp: bool,
 }
 
 impl Default for DownloadOptions {
@@ -266,6 +269,7 @@ impl Default for DownloadOptions {
             max_retries: 10,
             connect_timeout: Duration::from_secs(15),
             request_timeout: Duration::from_secs(60),
+            allow_ytdlp: true,
         }
     }
 }
@@ -343,7 +347,7 @@ fn parse_total_from_content_range(value: &str) -> Option<u64> {
     }
 }
 
-fn build_client(opts: &DownloadOptions) -> Result<Client> {
+pub(crate) fn build_client(opts: &DownloadOptions) -> Result<Client> {
     // Connection pool sizing is THE critical knob for a multithreaded
     // downloader: reqwest/hyper's default allows only 2 idle connections
     // per host, and - worse - concurrent requests beyond that serialize.
@@ -481,6 +485,62 @@ impl Drop for ActiveGuard {
 }
 
 // ------------------------------------------------------------- main entry ---
+
+/// Unified task entry: routes HLS playlists to the HLS pipeline, everything
+/// else to the chunked file engine. URLs that look like web pages (video
+/// sites, embed pages) are resolved first — HTML sniffing, then the managed
+/// yt-dlp fallback when `opts.allow_ytdlp`.
+pub async fn run_task(
+    opts: &DownloadOptions,
+    events: mpsc::UnboundedSender<EngineEvent>,
+    cancel: CancelToken,
+) -> Result<Outcome> {
+    if crate::hls::is_hls_url(&opts.url) {
+        return crate::hls::run_hls_download(opts, events, cancel).await;
+    }
+    // Anything with a normal file extension goes straight to the file
+    // engine — no probe wasted on obvious downloads.
+    if !url_needs_resolving(&opts.url) {
+        return run_download(opts, events, cancel).await;
+    }
+    let media = crate::sniff::resolve_media(opts, opts.allow_ytdlp).await?;
+    let mut resolved = opts.clone();
+    resolved.url = media.url;
+    if media.is_hls {
+        crate::hls::run_hls_download(&resolved, events, cancel).await
+    } else {
+        run_download(&resolved, events, cancel).await
+    }
+}
+
+/// True when the URL may be a web page rather than a direct file:
+/// page-ish extensions (.html/.php/…) or **no** extension at all — many
+/// video sites and CDN links hide real names behind query strings, and
+/// `resolve_media` distinguishes them via the Content-Type probe.
+fn url_needs_resolving(url: &str) -> bool {
+    // Judge by the URL PATH only — a bare `https://site.com` must not
+    // mistake the TLD dot for a file extension.
+    let path = match reqwest::Url::parse(url) {
+        Ok(u) => u.path().to_string(),
+        Err(_) => url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .to_string(),
+    };
+    let Some(dot) = path.rfind('.') else {
+        return true; // no extension: page or CDN link
+    };
+    if path[dot + 1..].len() > 8
+        || !path[dot + 1..]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric())
+    {
+        return true; // not a plain extension → treat as unknown
+    }
+    let ext = path[dot + 1..].to_ascii_lowercase();
+    matches!(ext.as_str(), "html" | "htm" | "php" | "asp" | "aspx" | "jsp")
+}
 
 /// Run a full download task to completion / stop / failure.
 ///

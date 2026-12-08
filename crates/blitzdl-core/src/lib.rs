@@ -37,10 +37,13 @@
 pub mod checksum;
 pub mod engine;
 pub mod error;
+pub mod hls;
 pub mod manager;
 pub mod meta;
+pub mod sniff;
 pub mod throttle;
 pub mod util;
+pub mod ytdlp;
 
 pub use error::{Error, Result};
 

@@ -7,7 +7,7 @@
 //! runtime-adjustable budget.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,7 +15,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-use crate::engine::{run_download, CancelToken, DownloadOptions, EngineEvent, Outcome};
+use crate::engine::{run_task, CancelToken, DownloadOptions, EngineEvent, Outcome};
 use crate::meta::TaskMeta;
 use crate::throttle::Throttle;
 
@@ -385,7 +385,7 @@ fn spawn_pump(
     tokio::spawn(async move {
         let (tx, mut rx) = mpsc::unbounded_channel::<EngineEvent>();
         let engine =
-            tokio::spawn(async move { run_download(&opts, tx, cancel).await });
+            tokio::spawn(async move { run_task(&opts, tx, cancel).await });
 
         loop {
             let Some(ev) = rx.recv().await else { break };
@@ -533,9 +533,16 @@ fn patch_info(slot: &mut TaskSlot, ev: &EngineEvent) {
             slot.info.status = TaskStatus::Verifying;
             slot.info.checksum_algo = Some(algorithm);
         }
-        EngineEvent::Completed { bytes, .. } => {
+        EngineEvent::Completed { bytes, output, .. } => {
             slot.info.status = TaskStatus::Completed;
             slot.info.downloaded = *bytes;
+            // Trust the engine's final path (e.g. the HLS no-ffmpeg fallback
+            // renames `x.mp4` → `x.ts`); otherwise the UI would point at a
+            // file that does not exist.
+            slot.info.output = output.clone();
+            if let Some(name) = Path::new(output).file_name() {
+                slot.info.filename = name.to_string_lossy().into_owned();
+            }
             if slot.info.total == 0 {
                 slot.info.total = *bytes;
             }
