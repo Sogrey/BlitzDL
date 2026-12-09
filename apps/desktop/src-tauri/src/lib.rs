@@ -135,14 +135,25 @@ fn pause_task(state: State<'_, DesktopState>, id: u64) -> bool {
     state.manager.pause_task(id)
 }
 
+// async: the manager spawns its pump/cleanup with `tokio::spawn`, which
+// panics (→ fail-fast abort, 0xc0000409) from a non-runtime thread — the
+// default for *synchronous* Tauri commands. AppHandle is used instead of a
+// State reference because async commands with references must return
+// Result (tauri requirement) and hit borrowck issues.
 #[tauri::command]
-fn resume_task(state: State<'_, DesktopState>, id: u64) -> bool {
-    state.manager.resume_task(id)
+async fn resume_task(app: AppHandle, id: u64) -> std::result::Result<bool, String> {
+    let manager = app.state::<DesktopState>().manager.clone();
+    Ok(manager.resume_task(id))
 }
 
 #[tauri::command]
-fn remove_task(state: State<'_, DesktopState>, id: u64, delete_files: bool) -> bool {
-    state.manager.remove_task(id, delete_files)
+async fn remove_task(
+    app: AppHandle,
+    id: u64,
+    delete_files: bool,
+) -> std::result::Result<bool, String> {
+    let manager = app.state::<DesktopState>().manager.clone();
+    Ok(manager.remove_task(id, delete_files))
 }
 
 #[tauri::command]
@@ -159,13 +170,12 @@ fn global_limit(state: State<'_, DesktopState>) -> Option<u64> {
 }
 
 #[tauri::command]
-fn resume_from_meta(
-    state: State<'_, DesktopState>,
+async fn resume_from_meta(
+    app: AppHandle,
     meta_path: String,
 ) -> std::result::Result<u64, String> {
-    state
-        .manager
-        .add_task_from_meta(std::path::Path::new(&meta_path))
+    let manager = app.state::<DesktopState>().manager.clone();
+    manager.add_task_from_meta(std::path::Path::new(&meta_path))
 }
 
 /// A resumable task found on disk.
