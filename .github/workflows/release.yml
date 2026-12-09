@@ -15,9 +15,14 @@ env:
 
 jobs:
   # ------------------------------------------------------------------ CLI --
+  # `continue-on-error`: a GitHub runner queue hiccup (mac runners are
+  # routinely cancelled after ~15 min waiting) must not sink the release —
+  # publish ships whatever platform succeeded; the failed ones can be
+  # re-run later and publish will append their assets on the re-run.
   cli:
     name: CLI (${{ matrix.target.name }})
     runs-on: ${{ matrix.target.os }}
+    continue-on-error: true
     # GitHub runners are overseas: ignore the repo's rsproxy mirror config.
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "false"
@@ -86,6 +91,7 @@ jobs:
   desktop:
     name: Desktop (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -159,9 +165,14 @@ jobs:
           if-no-files-found: error
 
   # -------------------------------------------------------------- Publish --
+  # `!cancelled()` + continue-on-error above: ship the platforms that
+  # made it, never let one queued-out runner hold the whole release.
+  # Re-running a failed build job later re-runs publish too, which appends
+  # the new assets and refreshes SHA256SUMS.txt.
   release:
     name: Publish Release
     needs: [cli, desktop]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -177,6 +188,11 @@ jobs:
           find artifacts -type f \( -name "*.zip" -o -name "*.tar.gz" -o -name "*.exe" -o -name "*.deb" -o -name "*.AppImage" -o -name "*.dmg" \) \
             -exec mv {} release/ \;
           ls -la release
+          # Guard: publishing an empty release is always a mistake.
+          if [ -z "$(ls -A release)" ]; then
+            echo "::error::no artifacts produced by any build job"
+            exit 1
+          fi
 
       - name: Generate checksums
         working-directory: release
