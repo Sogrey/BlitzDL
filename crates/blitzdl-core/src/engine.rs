@@ -906,6 +906,13 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
+/// True for Windows lock errors an antivirus scanner causes while it
+/// inspects a file that was just written: ERROR_SHARING_VIOLATION (32)
+/// and ERROR_ACCESS_DENIED (5).
+fn is_transient_lock(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(32) | Some(5))
+}
+
 /// Sync the output, run the optional checksum verification, remove the
 /// sidecar and emit `Completed`.
 async fn finalize_and_complete(
@@ -916,11 +923,25 @@ async fn finalize_and_complete(
     started: Instant,
     remove_sidecar: bool,
 ) -> Result<bool> {
-    let f = tokio::fs::OpenOptions::new()
-        .write(true)
-        .open(output)
-        .await?;
-    f.sync_all().await?;
+    // Windows: antivirus real-time protection briefly holds the freshly
+    // written file (os error 32 / 5). Retry for a few seconds instead of
+    // failing an otherwise complete download.
+    let mut attempt = 0u32;
+    loop {
+        let res = async {
+            let f = tokio::fs::OpenOptions::new().write(true).open(output).await?;
+            f.sync_all().await
+        }
+        .await;
+        match res {
+            Ok(()) => break,
+            Err(e) if is_transient_lock(&e) && attempt < 24 => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
 
     let mut checksum_ok = true;
     if let Some(spec) = &opts.checksum {
