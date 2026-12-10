@@ -4,19 +4,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 
 const props = withDefaults(
-  defineProps<{ defaultDir: string; initialUrl?: string }>(),
-  { initialUrl: "" },
+  defineProps<{
+    defaultDir: string;
+    initialUrl?: string;
+    /** e.g. "（还剩 2 个待确认）" — shown in the title when multiple
+     * deep-link links are queued behind this dialog. */
+    queueLabel?: string;
+  }>(),
+  { initialUrl: "", queueLabel: "" },
 );
 const emit = defineEmits<{ (e: "close"): void; (e: "added"): void }>();
 
 const url = ref(props.initialUrl);
-// Panel may already be open when another deep link arrives — follow it.
-watch(
-  () => props.initialUrl,
-  (nv) => {
-    if (nv) url.value = nv;
-  },
-);
 const dir = ref(props.defaultDir);
 const filename = ref("");
 const threads = ref(8);
@@ -162,7 +161,7 @@ async function submit(): Promise<void> {
         @keydown.esc="emit('close')"
       >
         <div class="modal-head">
-          <span class="modal-title">新建下载</span>
+          <span class="modal-title">新建下载<template v-if="queueLabel"><span class="queue-label">{{ queueLabel }}</span></template></span>
           <button class="modal-close" type="button" title="关闭" @click="emit('close')">✕</button>
         </div>
 
@@ -308,6 +307,13 @@ async function submit(): Promise<void> {
 .modal-title {
   font-weight: 700;
   font-size: 14px;
+}
+
+.queue-label {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-faint);
+  margin-left: 6px;
 }
 
 .modal-close {

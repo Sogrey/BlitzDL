@@ -12,8 +12,9 @@ import type { ResumableEntry } from "./types";
 const { list, init, rescan, pause, resume, remove, setGlobalLimit, getGlobalLimit } = useTasks();
 
 const showAdd = ref(false);
-/** URL pre-filled into the "new task" dialog (blitzdl:// deep link). */
-const pendingUrl = ref("");
+/** Pending deep-link URLs: one "new task" dialog each, served in order.
+ * Closing (confirm or cancel) pops it and the next one opens. */
+const addQueue = ref<string[]>([]);
 const defaultDir = ref("");
 const globalLimitRaw = ref<number | null>(null);
 const resumables = ref<ResumableEntry[]>([]);
@@ -71,13 +72,15 @@ let unlistenDeepLink: UnlistenFn | null = null;
 
 function openAddWith(url: string): void {
   if (!url) return;
-  pendingUrl.value = url;
+  addQueue.value.push(url);
   showAdd.value = true;
 }
 
+/** Panel reported closed (submitted, cancelled or Esc): pop and serve
+ * the next queued link, if any. */
 function onAddClose(): void {
-  showAdd.value = false;
-  pendingUrl.value = "";
+  addQueue.value.shift();
+  showAdd.value = addQueue.value.length > 0;
 }
 
 onMounted(async () => {
@@ -145,11 +148,15 @@ onUnmounted(() => {
     </header>
 
     <main class="content">
-      <!-- AddTaskPanel renders as a modal (Teleport) when open -->
+      <!-- AddTaskPanel renders as a modal (Teleport) when open.
+           `key` remounts it per queued link, so each deep link gets a fresh
+           pre-filled dialog after the previous one closed. -->
       <AddTaskPanel
-        v-if="showAdd"
+        v-if="showAdd && addQueue.length"
+        :key="addQueue[0]"
         :default-dir="defaultDir"
-        :initial-url="pendingUrl"
+        :initial-url="addQueue[0]"
+        :queue-label="addQueue.length > 1 ? `（还剩 ${addQueue.length - 1} 个待确认）` : ''"
         @close="onAddClose"
         @added="rescan"
       />
