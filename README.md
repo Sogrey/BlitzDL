@@ -25,6 +25,7 @@ runtime, no telemetry.
 ## Features
 
 - ✅ Multithreaded chunked HTTP(S) download (`Range` requests)
+- ✅ Slow-segment rescue: a worker that finishes early claims the tail of a throttled chunk on a fresh connection (dynamic, per-chunk, once)
 - ✅ Resume interrupted downloads (`.blitzdl.json` sidecar + `If-Range` change detection)
 - ✅ HLS video download (m3u8): master playlists, AES-128 decryption, fMP4 init, concurrent segment fetch, resume, ffmpeg remux to mp4 (falls back to `.ts` without ffmpeg)
 - ✅ Video page auto-resolve: HTML sniffing for embedded media, managed [yt-dlp](https://github.com/yt-dlp/yt-dlp) fallback (auto-downloaded on first use, no manual install)

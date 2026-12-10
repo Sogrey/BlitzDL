@@ -23,6 +23,7 @@ BlitzDL 是一个开源下载器，提供**多线程分块下载与断点续传*
 ## 功能特性
 
 - ✅ 多线程 HTTP(S) 分块下载（`Range` 请求）
+- ✅ 慢段救援：先完成的连接自动接管被限流拖慢分块的尾部（动态检测，逐块仅一次）
 - ✅ 断点续传（`.blitzdl.json` 边车文件 + `If-Range` 资源变更检测）
 - ✅ HLS 视频下载（m3u8）：master 多码率清单、AES-128 解密、fMP4 init 分片、分片并发、断点续传，ffmpeg 自动转封装为 mp4（无 ffmpeg 时保留可播放的 `.ts`）
 - ✅ 视频页自动解析：HTML 嗅探内嵌媒体链接，内置托管 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 兑底（首次使用自动下载，无需手动安装）
