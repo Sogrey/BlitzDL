@@ -34,6 +34,8 @@ BlitzDL 是一个开源下载器，提供**多线程分块下载与断点续传*
 - ✅ 无 `Range` 服务器自动单流回退
 - ✅ 自定义请求头 / User-Agent
 - ✅ ⚡ BitComet/迅雷风格分段视图（CLI `-S`，桌面端任务卡片）
+- ✅ 深度链接交付：网页点击即可唤起软件并预填任务（`blitzdl://add?url=…`，安装器自动注册协议）
+- ✅ 浏览器扩展（Chrome / Edge MV3）：拦截网页下载链接，一键交给 BlitzDL
 - ✅ 纯 Rust，跨平台（Linux / macOS / Windows），免费且 MIT 协议
 
 ## 仓库结构
@@ -44,9 +46,10 @@ blitzdl/
 │   ├── blitzdl-core/   # 下载引擎（分块、续传、限速、校验）
 │   └── blitzdl-cli/    # `blitzdl` 命令行工具（clap + indicatif）
 └── apps/
-    └── desktop/        # Tauri 2 + Vue 3 桌面端
-        ├── src/        # 前端
-        └── src-tauri/  # Rust 命令与事件桥
+    ├── desktop/        # Tauri 2 + Vue 3 桌面端
+    │   ├── src/        # 前端
+    │   └── src-tauri/  # Rust 命令与事件桥
+    └── extension/      # Chrome/Edge MV3 浏览器扩展
 ```
 
 ## 从源码构建
@@ -136,6 +139,25 @@ blitzdl -H "Authorization: Bearer xxx" https://example.com/file.zip
 -h, --help             输出帮助
 ```
 
+## 浏览器扩展（Chrome / Edge）
+
+仓库自带扩展（`apps/extension`）：网页里点击下载链接，扩展会**取消浏览器下载并唤起
+BlitzDL，自动预填新建任务弹窗**——是否开始下载始终由你确认。
+
+安装（开发者模式加载）：
+
+1. 打开 `edge://extensions`（或 `chrome://extensions`）
+2. 开启**开发人员模式**
+3. 点击**加载解压缩的扩展**，选择仓库里的 `apps/extension` 目录
+
+说明：
+
+- 需已安装桌面端（安装器会注册 `blitzdl://` 协议）。
+- 首次接管会弹出浏览器标准协议确认弹窗（“此站点正在尝试打开 BlitzDL”），点击**打开**
+  即可——这是浏览器对自定义协议的强制安全机制。
+- 扩展弹窗有总开关，并展示最近接管的链接。
+- 点击下载时按住 **Alt** 可临时绕过，留在浏览器下载；非 http(s) 链接一律不拦截。
+
 ## 工作原理
 
 1. **探测** — 以 `Range: bytes=0-0` 发起 `GET`，获知总大小、服务器是否支持
@@ -166,7 +188,7 @@ AES-128 解密与 fMP4 init 分片），暂存到兼作断点状态的 `<输出>
 - [x] 视频页自动解析（HTML 嗅探 + 内置 yt-dlp 兑底）
 - [x] 多平台 CI/CD（tag `v*` → GitHub Release：CLI 多平台二进制 + 桌面端安装包）
 - [x] 深度链接 `blitzdl://add?url=…`：唤起软件并自动预填新建任务（等用户确认后开始；安装器自动注册/注销协议）
-- [ ] 浏览器扩展（Chrome/Edge）：拦截下载链接，通过深度链接交给 BlitzDL
+- [x] 浏览器扩展（Chrome/Edge）：拦截下载链接，通过深度链接交给 BlitzDL
 - [ ] 直播流录制（无 `ENDLIST` 的 HLS）
 - [ ] 桌面端重启后的任务列表持久化
 - [ ] 种子 / Metalink（借助外部工具）

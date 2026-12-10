@@ -36,6 +36,8 @@ runtime, no telemetry.
 - ✅ Automatic single-stream fallback for servers without `Range`
 - ✅ Custom headers / User-Agent
 - ✅ ⚡ BitComet/Thunder style segment view (CLI `-S`, desktop task card)
+- ✅ Deep-link hand-off: browser clicks can wake the app with a pre-filled task (`blitzdl://add?url=…`, registered by the installer)
+- ✅ Browser extension (Chrome / Edge MV3): intercepts download links and hands them to BlitzDL
 - ✅ Pure Rust, cross-platform (Linux / macOS / Windows), free & MIT licensed
 
 ## Repository layout
@@ -46,9 +48,10 @@ blitzdl/
 │   ├── blitzdl-core/   # download engine (chunking, resume, throttle, checksum)
 │   └── blitzdl-cli/    # `blitzdl` CLI (clap + indicatif)
 └── apps/
-    └── desktop/        # Tauri 2 + Vue 3 desktop app
-        ├── src/        # frontend
-        └── src-tauri/  # Rust commands + event bridge
+    ├── desktop/        # Tauri 2 + Vue 3 desktop app
+    │   ├── src/        # frontend
+    │   └── src-tauri/  # Rust commands + event bridge
+    └── extension/      # Chrome/Edge MV3 browser extension
 ```
 
 ## Build from source
@@ -139,6 +142,31 @@ second Ctrl+C force-quits.
 -h, --help             Print help
 ```
 
+## Browser extension (Chrome / Edge)
+
+The bundled extension (`apps/extension`) hands browser downloads to BlitzDL:
+click a download link and the extension **cancels the browser download and
+wakes BlitzDL with the URL pre-filled** in the "new task" dialog — nothing
+starts without your confirmation.
+
+Install (developer mode, for now):
+
+1. Open `edge://extensions` (or `chrome://extensions`)
+2. Enable **Developer mode**
+3. Click **Load unpacked** and select the `apps/extension` folder from a
+   repository checkout
+
+Notes:
+
+- Requires the desktop app installed (its installer registers the `blitzdl://`
+  protocol).
+- The first interception opens the browser's standard confirmation dialog
+  ("This site is trying to open BlitzDL") — click **Open**. This is mandatory
+  browser behaviour for custom protocols.
+- The extension popup has a master switch and shows recently captured links.
+- Hold **Alt** while clicking a download to keep it in the browser (bypass
+  once). Non-http(s) links are never intercepted.
+
 ## How it works
 
 1. **Probe** — `GET` with `Range: bytes=0-0` to learn the total size, whether
@@ -174,7 +202,7 @@ then concatenated and remuxed with `ffmpeg -c copy` when the output is
 - [x] Video page auto-resolve (HTML sniffing + managed yt-dlp fallback)
 - [x] Multi-platform CI/CD (tag `v*` → GitHub Release with CLI binaries + desktop installers)
 - [x] Deep-link `blitzdl://add?url=…`: wakes the app and pre-fills the "new task" dialog for the user to confirm (protocol registered/unregistered by the installer)
-- [ ] Browser extension (Chrome/Edge): intercept download links and hand them to BlitzDL via the deep link
+- [x] Browser extension (Chrome/Edge): intercept download links and hand them to BlitzDL via the deep link
 - [ ] Live stream recording (HLS without `ENDLIST`)
 - [ ] Task list persistence across desktop restarts
 - [ ] Torrent / Metalink (via external helpers)
