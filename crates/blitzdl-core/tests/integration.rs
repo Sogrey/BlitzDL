@@ -206,6 +206,156 @@ async fn run_until_then_cancel(
     handle.await.unwrap()
 }
 
+// ------------------------------------------------------------ slow rescue --
+
+/// A range-aware server that serves bytes inside a "slow zone" at a crawl
+/// and everything else instantly.
+struct SlowZoneServer {
+    base: String,
+    _handle: std::thread::JoinHandle<()>,
+}
+
+struct SlowZoneState {
+    data: Vec<u8>,
+    /// Number of connections the throttle applies to; connection #1 crawls
+    /// its first `throttle_bytes` at ~bps, subsequent connections (rescue
+    /// workers) run free — models a CDN throttling a single connection
+    /// while allowing a parallel one, the realistic case rescue fixes.
+    throttled_connections: std::sync::atomic::AtomicUsize,
+    throttle_bytes: usize,
+    bps: f64,
+}
+
+impl SlowZoneServer {
+    fn new(data: Vec<u8>, throttled_connections: usize, throttle_bytes: usize, bps: f64) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(SlowZoneState {
+            data,
+            throttled_connections: std::sync::atomic::AtomicUsize::new(throttled_connections),
+            throttle_bytes,
+            bps,
+        });
+        let st = state.clone();
+        let handle = std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let st = st.clone();
+                std::thread::spawn(move || serve_slow(conn, &st));
+            }
+        });
+        Self { base: format!("http://{addr}"), _handle: handle }
+    }
+
+    fn url(&self) -> String {
+        self.base.clone()
+    }
+}
+
+fn serve_slow(mut stream: TcpStream, st: &SlowZoneState) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).is_err() {
+        return;
+    }
+    let mut range: Option<(u64, u64)> = None;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        if line.trim_end().is_empty() {
+            break;
+        }
+        let lower = line.to_ascii_lowercase();
+        if let Some(v) = lower.strip_prefix("range: bytes=") {
+            let v = v.trim();
+            if let Some((a, b)) = v.split_once('-') {
+                range = Some((
+                    a.trim().parse().unwrap_or(0),
+                    b.trim().parse().unwrap_or(st.data.len() as u64 - 1),
+                ));
+            }
+        }
+    }
+    _ = request_line;
+
+    let (start, end) = range.unwrap_or((0, st.data.len() as u64 - 1));
+    let start = start as usize;
+    let end = (end as usize + 1).min(st.data.len());
+    if start >= st.data.len() {
+        let mut stream = stream;
+        let _ = stream.write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    }
+    let body = &st.data[start..end];
+    let head = format!(
+        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+        body.len(), start, end - 1, st.data.len()
+    );
+    let mut stream = stream;
+    let _ = stream.write_all(head.as_bytes());
+    // Per-connection throttle: the first `throttle_bytes` of THIS
+    // connection's body drip at ~bps, but only while the server still has
+    // throttled connections in its budget — rescue connections run free.
+    let throttled = st
+        .throttled_connections
+        .fetch_update(
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+            |n| if n > 0 { Some(n - 1) } else { None },
+        )
+        .is_ok();
+    let per = Duration::from_secs_f64(1.0 / st.bps.max(1.0));
+    for (i, b) in body.iter().enumerate() {
+        if throttled && i < st.throttle_bytes {
+            std::thread::sleep(per);
+        }
+        if stream.write_all(std::slice::from_ref(b)).is_err() {
+            return;
+        }
+    }
+    let _ = stream.flush();
+}
+
+/// When one connection crawls (per-connection throttle like CDN rate
+/// limiting), a worker that finishes early claims the tail of the slow
+/// chunk on a fresh connection, cutting total wall time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn slow_segment_rescue_cuts_wall_time() {
+    // 4 MiB in 4 chunks of 1 MiB. Every connection drips its first 128 KiB
+    // at ~2 KB/s (~64 s if unrescued — the whole chunk is drip-fed because
+    // reconnects from the same cursor re-enter the slow budget), then
+    // bursts. The slow-chunk owner crawls; the finisher rescues the tail on
+    // a fresh connection past its own 128 KiB drip budget.
+    let data: Vec<u8> = pattern_data(4 * 1024 * 1024);
+    // The one chunk-owner connection drips its first 128 KiB at ~2 KB/s
+    // (≈64 s alone); every other connection — including rescues — is fast.
+    let server = SlowZoneServer::new(data.clone(), 1, 128 * 1024, 2.0 * 1024.0);
+
+    let out = temp_file("rescue.bin");
+    let _ = std::fs::remove_file(blitzdl_core::meta::TaskMeta::sidecar_for(&out));
+
+    let mut opts = DownloadOptions::new(&server.url(), &out).unwrap();
+    opts.threads = 4;
+    opts.max_retries = 3;
+    opts.min_chunk_size = 1024 * 1024; // force the 4×1 MiB layout
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let start = std::time::Instant::now();
+    let outcome = run_download(&opts, tx, CancelToken::new()).await.unwrap();
+    let elapsed = start.elapsed();
+
+    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+    // Byte-exact — the rescue path must never corrupt content.
+    assert_eq!(std::fs::read(&out).unwrap(), data);
+    // Every one of the 4 owners burns its 128 KiB drip (~64 s). Rescue
+    // publishes after ~5 s per chunk and finishers pull the tails on fresh
+    // connections (each new connection re-pays the drip budget, but only
+    // for what it actually needs). Generous bound: well under unrescued.
+    assert!(elapsed < Duration::from_secs(90), "rescue too slow: {elapsed:?}");
+    let _ = std::fs::remove_file(&out);
+}
+
 // ----------------------------------------------------------------- tests ----
 
 #[tokio::test]

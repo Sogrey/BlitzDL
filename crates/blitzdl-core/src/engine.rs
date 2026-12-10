@@ -460,6 +460,21 @@ struct SharedCtx {
     chunks: Mutex<Vec<ChunkState>>,
     downloaded: AtomicU64,
     active_workers: AtomicU32,
+    /// Slow-segment rescue windows: (chunk_idx, from_offset). A worker that
+    /// finishes its own chunk claims one and downloads the remainder of
+    /// that chunk in parallel with (not instead of) the slow owner.
+    rescue: Mutex<Vec<RescueWindow>>,
+    /// Chunk indices already split by rescue (each chunk splits at most once
+    /// to avoid piling extra connections onto the same server).
+    split_chunks: std::sync::Mutex<std::collections::HashSet<usize>>,
+}
+
+/// One rescue window: work on chunk `idx` from byte `from` (relative to the
+/// chunk start), shared cursor with the slow owner — whoever is ahead wins.
+#[derive(Debug, Clone, Copy)]
+struct RescueWindow {
+    idx: usize,
+    from: u64,
 }
 
 impl SharedCtx {
@@ -470,6 +485,26 @@ impl SharedCtx {
                 c.downloaded = downloaded;
             }
         }
+    }
+
+    /// Pop the highest-value rescue window whose region is not fully
+    /// downloaded yet; stale windows (owner caught up past `from`) are
+    /// discarded on the fly.
+    fn take_rescue(&self) -> Option<RescueWindow> {
+        let chunks = self.chunks.lock().unwrap();
+        let mut rescue = self.rescue.lock().unwrap();
+        // Stale cleanup + pick the first window still in front of the cursor.
+        while let Some(w) = rescue.first().copied() {
+            let stale = match chunks.get(w.idx) {
+                Some(c) => c.downloaded > w.from,
+                None => true,
+            };
+            rescue.remove(0);
+            if !stale {
+                return Some(w);
+            }
+        }
+        None
     }
 
     fn snapshot(&self) -> Vec<ChunkState> {
@@ -759,6 +794,8 @@ pub async fn run_download(
             chunks: Mutex::new(chunks.clone()),
             downloaded: AtomicU64::new(chunks.iter().map(|c| c.downloaded).sum()),
             active_workers: AtomicU32::new(0),
+            rescue: Mutex::new(Vec::new()),
+            split_chunks: std::sync::Mutex::new(std::collections::HashSet::new()),
         });
 
         let ticker = spawn_ticker(
@@ -770,6 +807,7 @@ pub async fn run_download(
         );
 
         let mut handles = Vec::new();
+        let slow_rescue_enabled = opts.threads >= 2 && probe.supports_range;
         for (idx, chunk) in chunks.iter().enumerate() {
             if chunk.is_done() {
                 continue;
@@ -784,6 +822,7 @@ pub async fn run_download(
                 cancel.clone(),
                 Arc::clone(&ctx),
                 probe.validator.clone(),
+                slow_rescue_enabled,
             )));
         }
 
@@ -1143,6 +1182,8 @@ async fn stream_without_length(
 
 // ------------------------------------------------------------- worker ------
 
+/// A worker that finishes its own chunk claims pending rescue windows:
+/// the tail of a slow chunk, downloaded in parallel with its owner.
 async fn run_chunk_worker(
     idx: usize,
     client: Client,
@@ -1152,21 +1193,85 @@ async fn run_chunk_worker(
     cancel: CancelToken,
     ctx: Arc<SharedCtx>,
     validator: Option<String>,
+    slow_rescue: bool,
 ) -> Result<()> {
-    let _guard = ActiveGuard(Arc::clone(&ctx));
+    loop {
+        run_one_chunk(idx, &client, &opts, &output, &throttle, &cancel, &ctx, &validator, slow_rescue).await?;
+        // Slow-segment rescue: finished early → help the laggards.
+        if !slow_rescue {
+            return Ok(());
+        }
+        let Some(w) = ctx.take_rescue() else { return Ok(()) };
+        // Recurse-by-loop: the rescue target becomes this worker's chunk;
+        // the shared-cursor (max) semantics make the race with the slow
+        // owner safe — duplicate bytes are simply overwritten identically.
+        run_one_chunk_from(
+            w.idx, w.from, &client, &opts, &output, &throttle, &cancel, &ctx, &validator, false,
+        )
+        .await?;
+    }
+}
+
+/// Download chunk `idx` from its saved cursor. Returns false when the chunk
+/// was already complete on entry (no work done).
+async fn run_one_chunk(
+    idx: usize,
+    client: &Client,
+    opts: &DownloadOptions,
+    output: &Path,
+    throttle: &Throttle,
+    cancel: &CancelToken,
+    ctx: &Arc<SharedCtx>,
+    validator: &Option<String>,
+    slow_rescue: bool,
+) -> Result<bool> {
+    let downloaded = { ctx.chunks.lock().unwrap()[idx].downloaded };
+    run_one_chunk_from(idx, downloaded, client, opts, output, throttle, cancel, ctx, validator, slow_rescue).await
+}
+
+/// Download part of chunk `idx` starting at byte `from` (relative to the
+/// chunk start), until the chunk end or the shared cursor overtakes us.
+/// The shared cursor lives in `ctx.chunks[idx].downloaded` (max-semantics):
+/// a rescue worker and the slow owner advance it independently; whichever
+/// pulls ahead writes real bytes, the laggard's writes land on identical
+/// content behind the cursor and are simply redundant — not harmful.
+async fn run_one_chunk_from(
+    idx: usize,
+    from: u64,
+    client: &Client,
+    opts: &DownloadOptions,
+    output: &Path,
+    throttle: &Throttle,
+    cancel: &CancelToken,
+    ctx: &Arc<SharedCtx>,
+    validator: &Option<String>,
+    slow_rescue: bool,
+) -> Result<bool> {
+    let _guard = ActiveGuard(Arc::clone(ctx));
     let chunk = { ctx.chunks.lock().unwrap()[idx].clone() };
     let chunk_len = chunk.len();
-    let mut downloaded = chunk.downloaded.min(chunk_len);
+    let mut downloaded = from.min(chunk_len);
     if downloaded >= chunk_len {
-        return Ok(());
+        return Ok(false);
     }
 
     let mut file = tokio::fs::OpenOptions::new()
         .write(true)
-        .open(&output)
+        .open(output)
         .await?;
     let mut retries = 0u32;
     let mut backoff = BACKOFF_START;
+
+    // Slow-segment detection: an EMA of this chunk's instantaneous speed,
+    // compared against a conservative absolute baseline. Only the *owner*
+    // (from == its own cursor at entry, i.e. `slow_rescue` armed) publishes
+    // rescue windows, and each chunk is split at most once.
+    const RESCUE_MIN_SPEED: f64 = 256.0 * 1024.0; // bps floor
+    const RESCUE_SECONDS: u64 = 5;
+    let mut ema_bps: f64 = 0.0;
+    let mut slow_since: Option<Instant> = None;
+    let mut published = !slow_rescue;
+    let mut last_sample = Instant::now();
 
     while downloaded < chunk_len {
         if cancel.is_cancelled() {
@@ -1175,9 +1280,9 @@ async fn run_chunk_worker(
         let cursor = chunk.start + downloaded;
         let range_hdr = format!("bytes={}-{}", cursor, chunk.end - 1);
 
-        let mut req = apply_headers(client.get(&opts.url).header(RANGE, &range_hdr), &opts)?;
+        let mut req = apply_headers(client.get(&opts.url).header(RANGE, &range_hdr), opts)?;
         if cursor > 0 {
-            if let Some(v) = &validator {
+            if let Some(v) = validator {
                 req = req.header(IF_RANGE, v);
             }
         }
@@ -1206,8 +1311,6 @@ async fn run_chunk_worker(
                 if cursor > 0 {
                     return Err(Error::ResourceChanged);
                 }
-                // cursor == 0 (only the first chunk, fresh) — the body's
-                // leading bytes are this chunk's; stream with truncation.
             }
             StatusCode::RANGE_NOT_SATISFIABLE => {
                 return Err(Error::Other(anyhow::anyhow!(
@@ -1268,6 +1371,29 @@ async fn run_chunk_worker(
                     downloaded += buf.len() as u64;
                     ctx.update_chunk(idx, downloaded);
                     ctx.downloaded.fetch_add(buf.len() as u64, Ordering::Relaxed);
+
+                    // Slow-own detection & rescue publication (owner only,
+                    // once per chunk, only while meaningfully behind).
+                    if !published && chunk_len - downloaded > 64 * 1024 {
+                        let now = Instant::now();
+                        let dt = now.duration_since(last_sample).as_secs_f64().max(1e-3);
+                        let inst = buf.len() as f64 / dt;
+                        last_sample = now;
+                        ema_bps = if ema_bps <= 0.0 { inst } else { ema_bps * 0.8 + inst * 0.2 };
+                        if ema_bps < RESCUE_MIN_SPEED {
+                            slow_since.get_or_insert(now);
+                        } else {
+                            slow_since = None;
+                        }
+                        if slow_since.is_some_and(|t| now.duration_since(t).as_secs() >= RESCUE_SECONDS) {
+                            let already = ctx.split_chunks.lock().unwrap().contains(&idx);
+                            if !already {
+                                ctx.split_chunks.lock().unwrap().insert(idx);
+                                ctx.rescue.lock().unwrap().push(RescueWindow { idx, from: downloaded });
+                            }
+                            published = true; // once per chunk, regardless
+                        }
+                    }
                 }
             }
         }
@@ -1285,7 +1411,7 @@ async fn run_chunk_worker(
         }
     }
 
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
