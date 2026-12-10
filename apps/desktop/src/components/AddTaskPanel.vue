@@ -3,10 +3,20 @@ import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 
-const props = defineProps<{ defaultDir: string }>();
+const props = withDefaults(
+  defineProps<{ defaultDir: string; initialUrl?: string }>(),
+  { initialUrl: "" },
+);
 const emit = defineEmits<{ (e: "close"): void; (e: "added"): void }>();
 
-const url = ref("");
+const url = ref(props.initialUrl);
+// Panel may already be open when another deep link arrives — follow it.
+watch(
+  () => props.initialUrl,
+  (nv) => {
+    if (nv) url.value = nv;
+  },
+);
 const dir = ref(props.defaultDir);
 const filename = ref("");
 const threads = ref(8);
@@ -70,6 +80,7 @@ watch(
     name = name.replace(/\.m3u8?$/i, ".mp4");
     filename.value = name;
   },
+  { immediate: true },
 );
 
 function onFilenameInput(): void {

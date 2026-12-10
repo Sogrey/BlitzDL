@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import AddTaskPanel from "./components/AddTaskPanel.vue";
 import TaskCard from "./components/TaskCard.vue";
 import { useTasks } from "./composables/useTasks";
@@ -11,6 +12,8 @@ import type { ResumableEntry } from "./types";
 const { list, init, rescan, pause, resume, remove, setGlobalLimit, getGlobalLimit } = useTasks();
 
 const showAdd = ref(false);
+/** URL pre-filled into the "new task" dialog (blitzdl:// deep link). */
+const pendingUrl = ref("");
 const defaultDir = ref("");
 const globalLimitRaw = ref<number | null>(null);
 const resumables = ref<ResumableEntry[]>([]);
@@ -64,6 +67,19 @@ async function resumeAll(): Promise<void> {
   }
 }
 
+let unlistenDeepLink: UnlistenFn | null = null;
+
+function openAddWith(url: string): void {
+  if (!url) return;
+  pendingUrl.value = url;
+  showAdd.value = true;
+}
+
+function onAddClose(): void {
+  showAdd.value = false;
+  pendingUrl.value = "";
+}
+
 onMounted(async () => {
   await init();
   try {
@@ -72,6 +88,19 @@ onMounted(async () => {
     defaultDir.value = ".";
   }
   globalLimitRaw.value = await getGlobalLimit();
+  // Cold start via blitzdl:// link: the URL was parked by the Rust side.
+  try {
+    openAddWith(await invoke<string | null>("take_deep_link") ?? "");
+  } catch {
+    /* ignore */
+  }
+  // Warm path: app was already running when the link came in.
+  unlistenDeepLink = await listen<string>("deep-link-add", (e) => openAddWith(e.payload));
+});
+
+onUnmounted(() => {
+  unlistenDeepLink?.();
+  unlistenDeepLink = null;
 });
 </script>
 
@@ -120,7 +149,8 @@ onMounted(async () => {
       <AddTaskPanel
         v-if="showAdd"
         :default-dir="defaultDir"
-        @close="showAdd = false"
+        :initial-url="pendingUrl"
+        @close="onAddClose"
         @added="rescan"
       />
 

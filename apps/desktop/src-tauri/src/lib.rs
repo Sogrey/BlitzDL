@@ -13,9 +13,43 @@ use blitzdl_core::manager::{DownloadManager, ManagerEvent, TaskInfo};
 use blitzdl_core::{util, Result};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-#[derive(Clone)]
 struct DesktopState {
     manager: DownloadManager,
+    /// A "blitzdl://add?url=…" link that launched the app cold, parked for
+    /// the frontend to pick up once its listeners are ready.
+    pending_link: std::sync::Mutex<Option<String>>,
+}
+
+/// Extract the download URL from `blitzdl://add?url=<encoded>` arguments.
+/// Only http(s) targets are accepted; everything else is ignored.
+fn parse_deep_link_url(args: impl Iterator<Item = String>) -> Option<String> {
+    for arg in args {
+        let Ok(u) = url::Url::parse(&arg) else { continue };
+        if u.scheme() == "blitzdl"
+            && u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("add"))
+        {
+            for (k, v) in u.query_pairs() {
+                if k == "url" {
+                    let target = v.into_owned();
+                    if target.starts_with("http://") || target.starts_with("https://") {
+                        return Some(target);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Warm path (app already running): focus the window and push the URL to
+/// the frontend, which opens the pre-filled "new task" dialog.
+fn emit_deep_link(app: &AppHandle, url: String) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+    let _ = app.emit("deep-link-add", url);
 }
 
 fn parse_headers(raw: &[String]) -> std::result::Result<Vec<(String, String)>, String> {
@@ -232,14 +266,51 @@ fn scan_resumables(
     Ok(out)
 }
 
+/// Consume a `blitzdl://add?url=…` link that launched the app cold.
+#[tauri::command]
+fn take_deep_link(state: State<'_, DesktopState>) -> Option<String> {
+    state.pending_link.lock().unwrap().take()
+}
+
 pub fn run() -> Result<()> {
     let manager = DownloadManager::new();
     let manager_for_events = manager.clone();
 
     tauri::Builder::default()
+        // Must stay the FIRST plugin (single-instance contract). A
+        // `blitzdl://` launch while the app is already running lands here.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(url) = parse_deep_link_url(argv.into_iter()) {
+                emit_deep_link(app, url);
+            } else if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
-        .manage(DesktopState { manager })
+        .plugin(tauri_plugin_deep_link::init())
+        .manage(DesktopState {
+            manager,
+            pending_link: std::sync::Mutex::new(None),
+        })
         .setup(move |app| {
+            // Dev builds can't rely on the installer having registered the
+            // protocol; register it for the current user (HKCU). Release
+            // builds get it from the NSIS template (deep_link_protocols).
+            #[cfg(all(windows, debug_assertions))]
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let _ = app.deep_link().register_all();
+            }
+
+            // Cold start via a `blitzdl://` link: the frontend is not
+            // loaded yet, so park the URL for `take_deep_link` instead of
+            // emitting into the void.
+            if let Some(url) = parse_deep_link_url(std::env::args()) {
+                let state = app.state::<DesktopState>();
+                *state.pending_link.lock().unwrap() = Some(url);
+            }
+
             let app = app.handle().clone();
             let mut rx = manager_for_events.subscribe();
             tauri::async_runtime::spawn(async move {
@@ -272,6 +343,7 @@ pub fn run() -> Result<()> {
             global_limit,
             resume_from_meta,
             scan_resumables,
+            take_deep_link,
         ])
         .run(tauri::generate_context!())
         .map_err(|e| blitzdl_core::Error::Other(e.into()))?;
