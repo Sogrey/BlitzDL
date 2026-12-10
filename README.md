@@ -149,12 +149,17 @@ click a download link and the extension **cancels the browser download and
 wakes BlitzDL with the URL pre-filled** in the "new task" dialog — nothing
 starts without your confirmation.
 
-Install (developer mode, for now):
+Install:
 
 1. Open `edge://extensions` (or `chrome://extensions`)
 2. Enable **Developer mode**
-3. Click **Load unpacked** and select the `apps/extension` folder from a
-   repository checkout
+3. Click **Load unpacked** and select the `extension` folder inside the
+   BlitzDL install directory (open **Extension** from the app toolbar for
+   step-by-step guidance and a one-click copy of the path)
+
+No repo checkout needed: the desktop installer ships a copy of the extension,
+and every GitHub Release attaches a standalone
+`blitzdl-extension-<tag>.zip` as well.
 
 Notes:
 

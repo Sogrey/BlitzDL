@@ -144,11 +144,15 @@ blitzdl -H "Authorization: Bearer xxx" https://example.com/file.zip
 仓库自带扩展（`apps/extension`）：网页里点击下载链接，扩展会**取消浏览器下载并唤起
 BlitzDL，自动预填新建任务弹窗**——是否开始下载始终由你确认。
 
-安装（开发者模式加载）：
+安装：
 
 1. 打开 `edge://extensions`（或 `chrome://extensions`）
 2. 开启**开发人员模式**
-3. 点击**加载解压缩的扩展**，选择仓库里的 `apps/extension` 目录
+3. 点击**加载解压缩的扩展**，选择 BlitzDL 安装目录下的 `extension`
+   文件夹（应用顶栏点**扩展**有分步引导，并可一键复制路径）
+
+无需克隆仓库：桌面端安装包内置一份扩展；每个 GitHub Release 也附带独立的
+`blitzdl-extension-<tag>.zip`。
 
 说明：
 
