@@ -24,6 +24,7 @@ const showExtGuide = ref(false);
 const extPath = ref("");
 const extCopied = ref(false);
 const extInstalling = ref(false);
+const extRemoving = ref(false);
 const extResult = ref<{ ok: boolean; text: string } | null>(null);
 
 const LIMIT_OPTIONS: { label: string; value: number | null }[] = [
@@ -98,11 +99,44 @@ async function openExtFolder(): Promise<void> {
   }
 }
 
+/** Admin one-click: force-install via HKLM browser policy (IDM-style).
+ * One UAC prompt; the browser auto-enables the extension after restart. */
+async function installExtAdmin(): Promise<void> {
+  extInstalling.value = true;
+  extResult.value = null;
+  try {
+    const browsers = await invoke<string[]>("install_browser_extension_admin");
+    extResult.value = {
+      ok: true,
+      text: `已为 ${browsers.join(" / ")} 设置强制安装。重启浏览器后扩展自动启用，无需手动开启。${
+        browsers.includes("Microsoft Edge")
+          ? ""
+          : "（Microsoft Edge 非企业域环境下仅允许商店扩展，请用下方引导式安装）"
+      }`,
+    };
+  } catch (e) {
+    extResult.value = { ok: false, text: String(e) };
+  } finally {
+    extInstalling.value = false;
+  }
+}
+
+/** Remove the force-install policy (also elevated). */
+async function removeExtAdmin(): Promise<void> {
+  extRemoving.value = true;
+  try {
+    await invoke("remove_browser_extension_admin");
+    extResult.value = { ok: true, text: "已移除强制安装策略。浏览器重启后扩展不再自动加载。" };
+  } catch (e) {
+    extResult.value = { ok: false, text: String(e) };
+  } finally {
+    extRemoving.value = false;
+  }
+}
+
 /** Guided install: open the browser's extensions page and put the
  * extension path on the clipboard — the user only has to enable
- * developer mode and paste. (A fully automatic registry install is not
- * possible: modern browsers hard-block enabling unknown-source
- * externals; dev-mode unpacked load is the reliable path.) */
+ * developer mode and paste. (Fallback when admin install is declined.) */
 async function guideInstall(): Promise<void> {
   extResult.value = null;
   try {
@@ -233,14 +267,19 @@ onUnmounted(() => {
           <button class="btn ghost small" @click="showExtGuide = false">关闭</button>
         </div>
 
-        <!-- Guided one-click: open the extensions page + copy the path -->
+        <!-- Admin one-click: force-install via HKLM policy -->
         <div class="ext-oneclick">
-          <button class="btn primary" :disabled="extInstalling" @click="guideInstall">
-            一键准备安装
+          <button class="btn primary" :disabled="extInstalling" @click="installExtAdmin">
+            {{ extInstalling ? "正在安装（请确认 UAC）…" : "一键安装到浏览器" }}
           </button>
-          <span class="ext-oneclick-hint">自动打开扩展管理页并复制扩展路径（无需管理员）</span>
+          <span class="ext-oneclick-hint">需一次管理员确认；Chrome 重启后自动启用；Edge 非域环境用引导式</span>
         </div>
         <p v-if="extResult" class="hint" :class="extResult.ok ? 'ext-ok' : 'ext-err'">{{ extResult.text }}</p>
+
+        <div class="ext-alt-row">
+          <button class="btn ghost small" :disabled="extInstalling" @click="guideInstall">引导式安装（无需管理员）</button>
+          <button class="btn ghost small" :disabled="extRemoving" @click="removeExtAdmin">移除浏览器集成</button>
+        </div>
 
         <details class="ext-manual">
           <summary>手动加载（开发者模式，备用方案）</summary>
@@ -413,6 +452,13 @@ onUnmounted(() => {
 .ext-oneclick-hint {
   color: var(--text-faint);
   font-size: 12px;
+}
+
+.ext-alt-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 
 .ext-ok {

@@ -310,6 +310,236 @@ fn browser_extension_path(app: AppHandle) -> Option<String> {
     extension_dir(&app)
 }
 
+/// Fixed extension ID, locked by the manifest "key" field (hash of the
+/// CRX public key).
+const EXTENSION_ID: &str = "nlndbaobjgmcgipafpbeceobokdgbacc";
+/// Public GUpdate manifest for the force-install policy. Edge/Chrome block
+/// file:// and loopback (127.0.0.1) update URLs. Chrome accepts self-hosted
+/// https sources; Edge on machines NOT joined to an AD domain additionally
+/// restricts force-installs to Edge Add-ons store items only — there the
+/// guided install (developer mode) is the supported path.
+const CHROME_EXT_UPDATE_URL: &str =
+    "https://raw.githubusercontent.com/Sogrey/BlitzDL/gh-pages/extension/update.xml";
+
+/// Browser policy registry roots (HKLM) for extension force-install.
+/// Edge entry is only written on AD-domain machines (store-only rule).
+#[cfg(windows)]
+fn force_policy_roots() -> Vec<(&'static str, &'static str, Option<&'static str>)> {
+    // (display name, list root, update URL for our entry; None = skip)
+    let domain_joined = is_ad_domain_joined();
+    let chrome_root = "SOFTWARE\\Policies\\Google\\Chrome\\ExtensionInstallForcelist";
+    let mut roots = vec![
+        ("Edge", "SOFTWARE\\Policies\\Microsoft\\Edge\\ExtensionInstallForcelist", None),
+        ("Chrome", chrome_root, Some(CHROME_EXT_UPDATE_URL)),
+    ];
+    if domain_joined {
+        // On domain machines Edge can also force-install from our source.
+        // NOTE: currently store-only on non-domain; keep None until the
+        // extension is published to Edge Add-ons.
+        roots[0].2 = Some(CHROME_EXT_UPDATE_URL);
+    }
+    roots
+}
+
+/// Best-effort AD domain membership check (NetGetJoinInformation).
+#[cfg(windows)]
+fn is_ad_domain_joined() -> bool {
+    #[repr(C)]
+    struct JoinInfo {
+        level: i32,
+        name: *mut u16,
+    }
+    #[link(name = "netapi32")]
+    unsafe extern "system" {
+        fn NetGetJoinInformation(server: *const u16, ctx: *mut *mut JoinInfo, out_level: *mut i32) -> u32;
+        fn NetApiBufferFree(buf: *mut core::ffi::c_void) -> u32;
+    }
+    unsafe {
+        let mut info: *mut JoinInfo = std::ptr::null_mut();
+        let mut level: i32 = 0;
+        let rc = NetGetJoinInformation(std::ptr::null(), &mut info, &mut level);
+        if rc != 0 {
+            return false;
+        }
+        // JoinType 3 = NetSetupDomainName (1=workstation standalone, 2=workgroup)
+        let joined = !info.is_null() && (*info).level == 3;
+        if !info.is_null() {
+            NetApiBufferFree(info.cast());
+        }
+        joined
+    }
+}
+
+/// Elevated helper body: write (install=true) or delete (false) the
+/// force-install policy entries. Runs in the runas child process.
+/// List-policies: value names MUST be numbers ("1","2",…), so find a free
+/// slot (or reuse the one already holding our entry) — never clobber
+/// another product's entry.
+#[cfg(windows)]
+fn force_ext_policy_apply(install: bool) -> std::result::Result<Vec<String>, String> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_SET_VALUE};
+    use winreg::RegKey;
+
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let mut applied = Vec::new();
+    for (name, root, update_url) in force_policy_roots() {
+        let Some(url) = update_url else { continue };
+        let entry = format!("{};{}", EXTENSION_ID, url);
+        let key = match hklm.open_subkey_with_flags(root, KEY_SET_VALUE) {
+            Ok(k) => k,
+            Err(_) => hklm.create_subkey(root).map_err(|e| format!("创建策略键失败（{name}）：{e}"))?.0,
+        };
+        if install {
+            // Find our previous slot or the first free numeric name.
+            let mut slot: Option<String> = None;
+            for i in 1..=50 {
+                let vname = i.to_string();
+                match key.get_value::<String, _>(&vname) {
+                    Ok(existing) if existing == entry => { slot = Some(vname); break; }
+                    Ok(_) => continue,
+                    Err(_) => { if slot.is_none() { slot = Some(vname) } continue; }
+                }
+            }
+            let slot = slot.ok_or("策略列表已满（1-50 被占用）")?;
+            key.set_value(&slot, &entry)
+                .map_err(|e| format!("写入策略失败（{name}）：{e}"))?;
+            applied.push(name.to_string());
+        } else {
+            // Delete any numeric slot holding our entry.
+            for i in 1..=50 {
+                let vname = i.to_string();
+                if let Ok(v) = key.get_value::<String, _>(&vname) {
+                    if v.split(';').next() == Some(EXTENSION_ID) {
+                        let _ = key.delete_value(&vname);
+                    }
+                }
+            }
+            applied.push(name.to_string());
+        }
+    }
+    if install && applied.is_empty() {
+        return Err("当前环境无可用的强制安装目标（Edge 非域仅限商店；未检测到 Chrome 策略路径可写？）".into());
+    }
+    Ok(applied)
+}
+
+/// Elevated-child entry point. Called from run() when the process was
+/// relaunched via ShellExecute "runas" with --install-force-ext /
+/// --remove-force-ext. Returns Some(exit_code) when handled.
+#[cfg(windows)]
+fn run_force_ext_helper(args: Vec<String>) -> Option<i32> {
+    let install = args.iter().any(|a| a == "--install-force-ext");
+    let remove = args.iter().any(|a| a == "--remove-force-ext");
+    if !install && !remove {
+        return None;
+    }
+    match force_ext_policy_apply(install) {
+        Ok(_) => Some(0),
+        Err(e) => {
+            eprintln!("[blitzdl] force-ext helper: {e}");
+            Some(1)
+        }
+    }
+}
+
+/// Relaunch the current exe elevated (UAC prompt once) with the given
+/// extra arguments, using ShellExecuteW with the "runas" verb.
+#[cfg(windows)]
+fn relaunch_elevated(extra_args: &[String]) -> std::result::Result<(), String> {
+    fn wide(s: &str) -> Vec<u16> {
+        let mut v: Vec<u16> = s.encode_utf16().collect();
+        v.push(0);
+        v
+    }
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            verb: *const u16,
+            file: *const u16,
+            params: *const u16,
+            dir: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("无法定位程序：{e}"))?
+        .display()
+        .to_string();
+    let params = extra_args
+        .iter()
+        .map(|a| format!("\"{a}\""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    unsafe {
+        let res = ShellExecuteW(
+            0,
+            wide("runas").as_ptr(),
+            wide(&exe).as_ptr(),
+            wide(&params).as_ptr(),
+            std::ptr::null(),
+            0,
+        );
+        if res <= 32 {
+            return Err("未获得管理员权限（UAC 被取消或拒绝）".into());
+        }
+    }
+    Ok(())
+}
+
+/// Admin one-click: force-install the extension via HKLM browser policy.
+/// One UAC prompt; Chrome force-installs from the public update source.
+/// Edge on non-domain machines is store-only (OFFICIAL restriction) —
+/// there the result tells the user to use the guided install instead.
+#[cfg(windows)]
+#[tauri::command]
+fn install_browser_extension_admin() -> std::result::Result<Vec<String>, String> {
+    relaunch_elevated(&["--install-force-ext".to_string()])?;
+
+    // The elevated child writes asynchronously; poll the policy keys to
+    // confirm (typically < 2s once UAC is accepted).
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    use winreg::RegKey;
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    for _ in 0..30 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let mut done = Vec::new();
+        for (name, root, url) in force_policy_roots() {
+            if url.is_none() { continue; }
+            let mut found = false;
+            if let Ok(k) = hklm.open_subkey(root) {
+                for i in 1..=50 {
+                    let vname = i.to_string();
+                    if let Ok(v) = k.get_value::<String, _>(&vname) {
+                        if v.split(';').next() == Some(EXTENSION_ID) {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if found {
+                done.push(name.to_string());
+            }
+        }
+        if !done.is_empty() {
+            return Ok(done);
+        }
+    }
+    Err("策略写入未确认（可能 UAC 被取消）；请重试或改用引导式安装".into())
+}
+
+/// Remove the force-install policy (also elevated).
+#[cfg(windows)]
+#[tauri::command]
+fn remove_browser_extension_admin() -> std::result::Result<(), String> {
+    relaunch_elevated(&["--remove-force-ext".to_string()])?;
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    Ok(())
+}
+
 /// Open the browser's extension management page on top of the user's
 /// existing session (the "guided install" entry point). Prefers Edge on
 /// Windows, falls back to Chrome, then to the OS default handler.
@@ -374,6 +604,20 @@ fn open_in_file_manager(path: String) -> std::result::Result<(), String> {
 }
 
 pub fn run() -> Result<()> {
+    // Elevated helper child (relaunched via runas with --install-force-ext
+    // / --remove-force-ext): do the policy write and exit before any GUI
+    // / single-instance machinery kicks in.
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        #[cfg(windows)]
+        if let Some(code) = run_force_ext_helper(args) {
+            std::process::exit(code);
+        }
+        #[cfg(not(windows))]
+        let _ = args;
+    }
+
     let manager = DownloadManager::new();
     let manager_for_events = manager.clone();
 
@@ -446,6 +690,8 @@ pub fn run() -> Result<()> {
             scan_resumables,
             take_deep_link,
             browser_extension_path,
+            install_browser_extension_admin,
+            remove_browser_extension_admin,
             open_extensions_page,
             open_in_file_manager,
         ])
