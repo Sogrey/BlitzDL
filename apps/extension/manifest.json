@@ -4,7 +4,7 @@
   "version": "0.3.0",
   "description": "把浏览器下载交给 BlitzDL 多线程下载器：拦截下载、唤起桌面端并预填任务。",
   "minimum_chrome_version": "116",
-  "permissions": ["downloads", "storage", "tabs"],
+  "permissions": ["downloads", "storage"],
   "background": {
     "service_worker": "background.js"
   },

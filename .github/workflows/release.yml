@@ -87,6 +87,32 @@ jobs:
           path: ${{ env.ASSET }}
           if-no-files-found: error
 
+  # ----------------------------------------------------------- Extension --
+  # Zip the browser extension (unpacked MV3) so users can "Load unpacked"
+  # without a repo checkout. The desktop installer also bundles a copy.
+  extension:
+    name: Browser extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package extension zip
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          DIR="blitzdl-extension-${TAG}"
+          mkdir -p "dist/${DIR}"
+          cp -r apps/extension/* "dist/${DIR}/"
+          (cd dist && zip -r "${DIR}.zip" "${DIR}")
+          ls -la dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-extension
+          path: dist/*.zip
+          if-no-files-found: error
+
   # -------------------------------------------------------------- Desktop --
   desktop:
     name: Desktop (${{ matrix.os }})
@@ -171,7 +197,7 @@ jobs:
   # the new assets and refreshes SHA256SUMS.txt.
   release:
     name: Publish Release
-    needs: [cli, desktop]
+    needs: [cli, desktop, extension]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
