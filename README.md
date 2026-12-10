@@ -172,9 +172,10 @@ then concatenated and remuxed with `ffmpeg -c copy` when the output is
 - [x] HLS video download (m3u8 → mp4, AES-128, fMP4, resume)
 - [x] Video page auto-resolve (HTML sniffing + managed yt-dlp fallback)
 - [x] Multi-platform CI/CD (tag `v*` → GitHub Release with CLI binaries + desktop installers)
+- [x] Deep-link `blitzdl://add?url=…`: wakes the app and pre-fills the "new task" dialog for the user to confirm (protocol registered/unregistered by the installer)
+- [ ] Browser extension (Chrome/Edge): intercept download links and hand them to BlitzDL via the deep link
 - [ ] Live stream recording (HLS without `ENDLIST`)
 - [ ] Task list persistence across desktop restarts
-- [ ] Browser clipboard / deep-link integration
 - [ ] Torrent / Metalink (via external helpers)
 
 ## Releasing
