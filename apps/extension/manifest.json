@@ -4,7 +4,11 @@
   "version": "0.3.1",
   "description": "把浏览器下载交给 BlitzDL 多线程下载器：拦截下载、唤起桌面端并预填任务。",
   "minimum_chrome_version": "116",
-  "permissions": ["downloads", "storage"],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlX1bQCkw/e2hDvgxuhQhuaPowQDFDiKcA604FS27OXv3OzO+1KuMH30/zce4GaBPYR4EwU5WpYk/kFbsVnzVAoRxluF+/cA8IfEEeZJIhuO2lcWQipm5r4lkTVjZ/pYWJP+M5uVOX1bolqYCLgZ6O58Povlhxij655MXbMTbsxdcoSM6ToUyxCUxoxQS6eoiuy7GmnWx433vFO36/Dd1In0uqSmj6MGSfLRuvEFT57OIlsf+aEPI1QzD8hrhZ9Kz8RRhyot8UoV6+m0dUH2Ua/p+UcMrUdBKBV0BV8moR+ZWV/Coj8cxZ5dyO8AjmkeZoIZXkvDjw0limCZnLkdmZQIDAQAB",
+  "permissions": [
+    "downloads",
+    "storage"
+  ],
   "background": {
     "service_worker": "background.js"
   },

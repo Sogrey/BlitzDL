@@ -27,3 +27,5 @@ dist/
 
 # 临时
 .temp/
+
+apps/desktop/src-tauri/crx/
