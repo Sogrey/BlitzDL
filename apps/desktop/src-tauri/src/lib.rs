@@ -272,6 +272,46 @@ fn take_deep_link(state: State<'_, DesktopState>) -> Option<String> {
     state.pending_link.lock().unwrap().take()
 }
 
+/// Absolute path of the bundled (unpacked MV3) browser extension on this
+/// machine, for the in-app "Load unpacked" install guide. Packaged builds
+/// resolve against the resource dir; `tauri dev` falls back to the repo
+/// checkout by walking up from the current working directory.
+#[tauri::command]
+fn browser_extension_path(app: AppHandle) -> Option<String> {
+    if let Ok(res) = app.path().resource_dir() {
+        let p = res.join("extension");
+        if p.join("manifest.json").is_file() {
+            return Some(p.display().to_string());
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for anc in cwd.ancestors() {
+            let p = anc.join("apps").join("extension");
+            if p.join("manifest.json").is_file() {
+                return Some(p.display().to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Reveal a folder in the OS file manager.
+#[tauri::command]
+fn open_in_file_manager(path: String) -> std::result::Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let prog = "explorer";
+    #[cfg(target_os = "macos")]
+    let prog = "open";
+    #[cfg(target_os = "linux")]
+    let prog = "xdg-open";
+    // Not `status()`: explorer exits with 1 even on success.
+    std::process::Command::new(prog)
+        .arg(&path)
+        .spawn()
+        .map_err(|e| format!("无法打开 {}: {e}", path))?;
+    Ok(())
+}
+
 pub fn run() -> Result<()> {
     let manager = DownloadManager::new();
     let manager_for_events = manager.clone();
@@ -344,6 +384,8 @@ pub fn run() -> Result<()> {
             resume_from_meta,
             scan_resumables,
             take_deep_link,
+            browser_extension_path,
+            open_in_file_manager,
         ])
         .run(tauri::generate_context!())
         .map_err(|e| blitzdl_core::Error::Other(e.into()))?;

@@ -34,6 +34,15 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": {
+      "../../../apps/extension/manifest.json": "extension/manifest.json",
+      "../../../apps/extension/background.js": "extension/background.js",
+      "../../../apps/extension/popup.html": "extension/popup.html",
+      "../../../apps/extension/popup.js": "extension/popup.js",
+      "../../../apps/extension/icons/16.png": "extension/icons/16.png",
+      "../../../apps/extension/icons/48.png": "extension/icons/48.png",
+      "../../../apps/extension/icons/128.png": "extension/icons/128.png"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

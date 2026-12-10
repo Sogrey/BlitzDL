@@ -20,6 +20,9 @@ const globalLimitRaw = ref<number | null>(null);
 const resumables = ref<ResumableEntry[]>([]);
 const showResumables = ref(false);
 const scanning = ref(false);
+const showExtGuide = ref(false);
+const extPath = ref("");
+const extCopied = ref(false);
 
 const LIMIT_OPTIONS: { label: string; value: number | null }[] = [
   { label: "不限速", value: null },
@@ -65,6 +68,31 @@ async function resumeOne(entry: ResumableEntry): Promise<void> {
 async function resumeAll(): Promise<void> {
   for (const entry of [...resumables.value]) {
     await resumeOne(entry);
+  }
+}
+
+async function copyExtPath(): Promise<void> {
+  if (!extPath.value) return;
+  try {
+    await navigator.clipboard.writeText(extPath.value);
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = extPath.value;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+  extCopied.value = true;
+  setTimeout(() => (extCopied.value = false), 1500);
+}
+
+async function openExtFolder(): Promise<void> {
+  if (!extPath.value) return;
+  try {
+    await invoke("open_in_file_manager", { path: extPath.value });
+  } catch (e) {
+    console.error("open folder failed", e);
   }
 }
 
@@ -138,6 +166,9 @@ onUnmounted(() => {
             </option>
           </select>
         </label>
+        <button class="btn ghost small" type="button" title="安装 Chrome/Edge 接管下载的浏览器扩展" @click="showExtGuide = !showExtGuide">
+          扩展
+        </button>
         <button class="btn ghost small" type="button" title="在默认下载目录中查找未完成任务" @click="scanForResumables">
           恢复任务
         </button>
@@ -160,6 +191,26 @@ onUnmounted(() => {
         @close="onAddClose"
         @added="rescan"
       />
+
+      <div v-if="showExtGuide" class="panel ext-panel">
+        <div class="resumables-head">
+          <span>浏览器接管 — 安装 Chrome / Edge 扩展</span>
+          <button class="btn ghost small" @click="showExtGuide = false">关闭</button>
+        </div>
+        <ol class="ext-steps">
+          <li>浏览器打开 <code>edge://extensions</code>（Chrome 为 <code>chrome://extensions</code>）</li>
+          <li>开启「开发人员模式」</li>
+          <li>点击「加载解压缩的扩展」，选择下面这个目录</li>
+        </ol>
+        <div class="ext-path">
+          <code class="ext-path-text" :title="extPath">{{ extPath || "（未找到随包扩展：请从仓库 apps/extension 目录加载）" }}</code>
+          <template v-if="extPath">
+            <button class="btn ghost small" @click="copyExtPath">{{ extCopied ? "已复制" : "复制路径" }}</button>
+            <button class="btn ghost small" @click="openExtFolder">打开文件夹</button>
+          </template>
+        </div>
+        <p class="hint">安装后，网页点击下载会自动唤起 BlitzDL 并预填任务（首次需在浏览器确认弹窗点「打开」）。按住 Alt 点击下载可临时留在浏览器。</p>
+      </div>
 
       <div v-if="showResumables" class="resumables panel">
         <div class="resumables-head">
@@ -301,6 +352,39 @@ onUnmounted(() => {
   margin-bottom: 8px;
   color: var(--text-dim);
   font-size: 12.5px;
+}
+
+.ext-steps {
+  margin: 0 0 10px;
+  padding-left: 20px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ext-steps code,
+.ext-path code {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 12px;
+}
+
+.ext-path {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ext-path-text {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .resumables-head > div {
