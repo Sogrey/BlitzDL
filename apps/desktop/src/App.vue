@@ -23,6 +23,8 @@ const scanning = ref(false);
 const showExtGuide = ref(false);
 const extPath = ref("");
 const extCopied = ref(false);
+const extInstalling = ref(false);
+const extResult = ref<{ ok: boolean; text: string } | null>(null);
 
 const LIMIT_OPTIONS: { label: string; value: number | null }[] = [
   { label: "不限速", value: null },
@@ -96,6 +98,33 @@ async function openExtFolder(): Promise<void> {
   }
 }
 
+/** Guided install: open the browser's extensions page and put the
+ * extension path on the clipboard — the user only has to enable
+ * developer mode and paste. (A fully automatic registry install is not
+ * possible: modern browsers hard-block enabling unknown-source
+ * externals; dev-mode unpacked load is the reliable path.) */
+async function guideInstall(): Promise<void> {
+  extResult.value = null;
+  try {
+    if (extPath.value) {
+      try {
+        await navigator.clipboard.writeText(extPath.value);
+      } catch {
+        /* clipboard best-effort; the path is also shown below */
+      }
+    }
+    await invoke("open_extensions_page");
+    extResult.value = {
+      ok: true,
+      text: extPath.value
+        ? "已打开扩展管理页，扩展路径已复制到剪贴板。接下来：① 开启「开发人员模式」；② 点「加载解压缩的扩展」，在弹窗顶部的路径栏粘贴（Ctrl+V）并回车。"
+        : "已打开扩展管理页。未找到随包扩展目录，请先从 GitHub Release 下载 blitzdl-extension 压缩包并解压。",
+    };
+  } catch (e) {
+    extResult.value = { ok: false, text: String(e) };
+  }
+}
+
 let unlistenDeepLink: UnlistenFn | null = null;
 
 function openAddWith(url: string): void {
@@ -119,6 +148,12 @@ onMounted(async () => {
     defaultDir.value = ".";
   }
   globalLimitRaw.value = await getGlobalLimit();
+  // Bundled browser extension path for the install guide (may be absent in dev).
+  try {
+    extPath.value = (await invoke<string | null>("browser_extension_path")) ?? "";
+  } catch {
+    extPath.value = "";
+  }
   // Cold start via blitzdl:// link: the URL was parked by the Rust side.
   try {
     openAddWith(await invoke<string | null>("take_deep_link") ?? "");
@@ -197,19 +232,33 @@ onUnmounted(() => {
           <span>浏览器接管 — 安装 Chrome / Edge 扩展</span>
           <button class="btn ghost small" @click="showExtGuide = false">关闭</button>
         </div>
-        <ol class="ext-steps">
-          <li>浏览器打开 <code>edge://extensions</code>（Chrome 为 <code>chrome://extensions</code>）</li>
-          <li>开启「开发人员模式」</li>
-          <li>点击「加载解压缩的扩展」，选择下面这个目录</li>
-        </ol>
-        <div class="ext-path">
-          <code class="ext-path-text" :title="extPath">{{ extPath || "（未找到随包扩展：请从仓库 apps/extension 目录加载）" }}</code>
-          <template v-if="extPath">
-            <button class="btn ghost small" @click="copyExtPath">{{ extCopied ? "已复制" : "复制路径" }}</button>
-            <button class="btn ghost small" @click="openExtFolder">打开文件夹</button>
-          </template>
+
+        <!-- Guided one-click: open the extensions page + copy the path -->
+        <div class="ext-oneclick">
+          <button class="btn primary" :disabled="extInstalling" @click="guideInstall">
+            一键准备安装
+          </button>
+          <span class="ext-oneclick-hint">自动打开扩展管理页并复制扩展路径（无需管理员）</span>
         </div>
-        <p class="hint">安装后，网页点击下载会自动唤起 BlitzDL 并预填任务（首次需在浏览器确认弹窗点「打开」）。按住 Alt 点击下载可临时留在浏览器。</p>
+        <p v-if="extResult" class="hint" :class="extResult.ok ? 'ext-ok' : 'ext-err'">{{ extResult.text }}</p>
+
+        <details class="ext-manual">
+          <summary>手动加载（开发者模式，备用方案）</summary>
+          <ol class="ext-steps">
+            <li>浏览器打开 <code>edge://extensions</code>（Chrome 为 <code>chrome://extensions</code>）</li>
+            <li>开启「开发人员模式」</li>
+            <li>点击「加载解压缩的扩展」，选择下面这个目录</li>
+          </ol>
+          <div class="ext-path">
+            <code class="ext-path-text" :title="extPath">{{ extPath || "（未找到随包扩展：请从仓库 apps/extension 目录加载）" }}</code>
+            <template v-if="extPath">
+              <button class="btn ghost small" @click="copyExtPath">{{ extCopied ? "已复制" : "复制路径" }}</button>
+              <button class="btn ghost small" @click="openExtFolder">打开文件夹</button>
+            </template>
+          </div>
+        </details>
+
+        <p class="hint">启用后，网页点击下载会自动唤起 BlitzDL 并预填任务（首次需在浏览器确认弹窗点「打开」）。按住 Alt 点击下载可临时留在浏览器。</p>
       </div>
 
       <div v-if="showResumables" class="resumables panel">
@@ -352,6 +401,38 @@ onUnmounted(() => {
   margin-bottom: 8px;
   color: var(--text-dim);
   font-size: 12.5px;
+}
+
+.ext-oneclick {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.ext-oneclick-hint {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.ext-ok {
+  color: var(--accent, #4ade80);
+}
+
+.ext-err {
+  color: #f87171;
+}
+
+.ext-manual {
+  margin: 4px 0 8px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+
+.ext-manual summary {
+  cursor: pointer;
+  color: var(--text-faint);
+  margin-bottom: 6px;
 }
 
 .ext-steps {

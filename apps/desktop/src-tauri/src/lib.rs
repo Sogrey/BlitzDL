@@ -273,26 +273,87 @@ fn take_deep_link(state: State<'_, DesktopState>) -> Option<String> {
 }
 
 /// Absolute path of the bundled (unpacked MV3) browser extension on this
-/// machine, for the in-app "Load unpacked" install guide. Packaged builds
-/// resolve against the resource dir; `tauri dev` falls back to the repo
-/// checkout by walking up from the current working directory.
-#[tauri::command]
-fn browser_extension_path(app: AppHandle) -> Option<String> {
+/// machine, for the in-app "Load unpacked" install guide. Returned as a
+/// plain string with the `\\?\` extended-length prefix stripped (it
+/// confuses browsers' file pickers and the registry).
+fn extension_dir(app: &AppHandle) -> Option<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(res) = app.path().resource_dir() {
-        let p = res.join("extension");
-        if p.join("manifest.json").is_file() {
-            return Some(p.display().to_string());
+        candidates.push(res.join("extension"));
+    }
+    // NSIS flattens everything next to the binary; resource_dir can point
+    // somewhere unexpected on some installs, so also try the exe dir.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("extension"));
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
         for anc in cwd.ancestors() {
-            let p = anc.join("apps").join("extension");
-            if p.join("manifest.json").is_file() {
-                return Some(p.display().to_string());
+            candidates.push(anc.join("apps").join("extension"));
+        }
+    }
+    candidates.into_iter().find_map(|p| {
+        if p.join("manifest.json").is_file() {
+            let s = p.display().to_string();
+            Some(s.strip_prefix(r"\\?\").unwrap_or(&s).to_string())
+        } else {
+            None
+        }
+    })
+}
+
+/// Absolute path of the bundled (unpacked MV3) browser extension on this
+/// machine, for the in-app "Load unpacked" fallback guide.
+#[tauri::command]
+fn browser_extension_path(app: AppHandle) -> Option<String> {
+    extension_dir(&app)
+}
+
+/// Open the browser's extension management page on top of the user's
+/// existing session (the "guided install" entry point). Prefers Edge on
+/// Windows, falls back to Chrome, then to the OS default handler.
+#[tauri::command]
+fn open_extensions_page() -> std::result::Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let edge = [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ]
+        .iter()
+        .find(|p| std::path::Path::new(p).is_file());
+        if let Some(exe) = edge {
+            std::process::Command::new(exe)
+                .arg("edge://extensions/")
+                .spawn()
+                .map_err(|e| format!("无法启动 Edge：{e}"))?;
+            return Ok(());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("-a")
+            .arg("Google Chrome")
+            .arg("chrome://extensions/")
+            .spawn()
+            .map_err(|e| format!("无法启动 Chrome：{e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for (cmd, url) in [
+            ("microsoft-edge", "edge://extensions/"),
+            ("google-chrome", "chrome://extensions/"),
+            ("chromium", "chrome://extensions/"),
+        ] {
+            if std::process::Command::new(cmd).arg(url).spawn().is_ok() {
+                return Ok(());
             }
         }
     }
-    None
+    Ok(())
 }
 
 /// Reveal a folder in the OS file manager.
@@ -385,6 +446,7 @@ pub fn run() -> Result<()> {
             scan_resumables,
             take_deep_link,
             browser_extension_path,
+            open_extensions_page,
             open_in_file_manager,
         ])
         .run(tauri::generate_context!())
