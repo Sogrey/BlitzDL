@@ -151,15 +151,16 @@ starts without your confirmation.
 
 Install:
 
-1. Open `edge://extensions` (or `chrome://extensions`)
-2. Enable **Developer mode**
-3. Click **Load unpacked** and select the `extension` folder inside the
-   BlitzDL install directory (open **Extension** from the app toolbar for
-   step-by-step guidance and a one-click copy of the path)
+Open the **Extension** panel in the app toolbar and click **Guided
+install** — this opens the browser's extension page and copies the
+extension path to the clipboard. Then enable **Developer mode**, click
+**Load unpacked** and paste the path (Ctrl+V). No admin rights needed.
 
-No repo checkout needed: the desktop installer ships a copy of the extension,
-and every GitHub Release attaches a standalone
-`blitzdl-extension-<tag>.zip` as well.
+Manual fallback (developer mode): open `edge://extensions`, enable
+**Developer mode**, click **Load unpacked** and select the `extension`
+folder inside the BlitzDL install directory (the panel shows the path
+and can copy it for you). Every GitHub Release also attaches a standalone
+`blitzdl-extension-<tag>.zip`.
 
 Notes:
 
