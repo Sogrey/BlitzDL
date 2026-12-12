@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { useI18n } from "vue-i18n";
 import type { ChunkProgress, TaskInfo } from "../types";
 import { hasUnknownSize } from "../types";
-import { fmtBytes, fmtEta, fmtSpeed, percent, statusText } from "../lib/format";
+import { fmtBytes, fmtEta, fmtSpeed, percent, statusKey } from "../lib/format";
 
 const props = defineProps<{ task: TaskInfo }>();
 const emit = defineEmits<{
@@ -10,6 +11,14 @@ const emit = defineEmits<{
   (e: "resume", id: number): void;
   (e: "remove", id: number, deleteFiles: boolean): void;
 }>();
+
+const { t } = useI18n();
+
+/** Localized badge text; unknown statuses fall back to the raw backend value. */
+function statusLabel(status: string): string {
+  const key = statusKey(status);
+  return key ? t(key) : status;
+}
 
 const confirmRemove = ref(false);
 const confirmDeleteFiles = ref(false);
@@ -59,16 +68,20 @@ const active = computed(
     props.task.status === "resolving" ||
     props.task.status === "verifying",
 );
-/** Segments being fetched right now (segment mode encodes 1 = fetching). */
-function segState(c: ChunkProgress): string {
-  if (props.task.status === "completed" || c.downloaded >= 2) return "已完成";
+/** Per-segment state, display-independent (CSS classes + i18n keys). */
+type SegState = "done" | "downloading" | "waiting" | "paused" | "verifying" | "queued";
+function segState(c: ChunkProgress): SegState {
+  if (props.task.status === "completed" || c.downloaded >= 2) return "done";
   if (props.task.status === "downloading") {
-    return c.downloaded === 1 ? "下载中" : "等待";
+    return c.downloaded === 1 ? "downloading" : "waiting";
   }
-  if (props.task.status === "paused") return "已暂停";
-  if (props.task.status === "verifying") return "等待校验";
-  if (props.task.status === "queued" || props.task.status === "resolving") return "排队中";
-  return "等待";
+  if (props.task.status === "paused") return "paused";
+  if (props.task.status === "verifying") return "verifying";
+  if (props.task.status === "queued" || props.task.status === "resolving") return "queued";
+  return "waiting";
+}
+function segStateText(c: ChunkProgress): string {
+  return t(`task.segState.${segState(c)}`);
 }
 
 /** Segment strip: a fine-grained bar (byte-continuous fill) where every
@@ -140,17 +153,22 @@ const segBoundaries = computed<number[]>(() => {
 function chunkLen(c: ChunkProgress): number {
   return Math.max(0, c.end - c.start);
 }
-function chunkState(c: ChunkProgress): string {
+/** Per-chunk (byte-range/thread) state, display-independent. */
+type ChunkState = "done" | "receiving" | "waiting" | "paused" | "verifying" | "queued";
+function chunkState(c: ChunkProgress): ChunkState {
   const len = chunkLen(c);
   // Task status wins over stale chunk snapshots: a completed task means
   // every chunk is done even if the last sample predates the final flush.
-  if (props.task.status === "completed") return "已完成";
-  if (c.downloaded >= len) return "已完成";
-  if (props.task.status === "downloading") return "接收数据";
-  if (props.task.status === "paused") return "已暂停";
-  if (props.task.status === "verifying") return "等待校验";
-  if (props.task.status === "queued" || props.task.status === "resolving") return "排队中";
-  return "等待";
+  if (props.task.status === "completed") return "done";
+  if (c.downloaded >= len) return "done";
+  if (props.task.status === "downloading") return "receiving";
+  if (props.task.status === "paused") return "paused";
+  if (props.task.status === "verifying") return "verifying";
+  if (props.task.status === "queued" || props.task.status === "resolving") return "queued";
+  return "waiting";
+}
+function chunkStateText(c: ChunkProgress): string {
+  return t(`task.chunkState.${chunkState(c)}`);
 }
 function chunkStartPct(c: ChunkProgress): string {
   if (props.task.total <= 0 || props.task.total > 1e15) return "0%";
@@ -179,9 +197,9 @@ function onRemoveClick(e: MouseEvent): void {
     <div class="head">
       <div class="title">
         <span class="name" :title="task.output">{{ task.filename }}</span>
-        <span class="badge" :class="task.status">{{ statusText(task.status) }}</span>
-        <span v-if="task.resumed" class="chip">断点续传</span>
-        <span v-if="task.threads > 0 && active" class="chip">{{ task.threads }} 线程</span>
+        <span class="badge" :class="task.status">{{ statusLabel(task.status) }}</span>
+        <span v-if="task.resumed" class="chip">{{ t("task.resumedChip") }}</span>
+        <span v-if="task.threads > 0 && active" class="chip">{{ t("task.threadsChip", { count: task.threads }) }}</span>
         <span v-if="task.checksumAlgo && active" class="chip">{{ task.checksumAlgo }}</span>
       </div>
       <div class="ops">
@@ -189,7 +207,7 @@ function onRemoveClick(e: MouseEvent): void {
           v-if="hasSegments"
           class="op seg-toggle"
           :class="{ on: showSegments }"
-          :title="showSegments ? '收起分段明细' : '展开分段明细'"
+          :title="showSegments ? t('task.segCollapse') : t('task.segExpand')"
           @click="showSegments = !showSegments"
         >
           ▤
@@ -197,7 +215,7 @@ function onRemoveClick(e: MouseEvent): void {
         <button
           v-if="canPause"
           class="op"
-          title="暂停（保留进度）"
+          :title="t('task.pause')"
           @click="emit('pause', task.id)"
         >
           ⏸
@@ -205,7 +223,7 @@ function onRemoveClick(e: MouseEvent): void {
         <button
           v-if="canResume"
           class="op"
-          :title="task.status === 'failed' ? '重试' : '继续'"
+          :title="task.status === 'failed' ? t('task.retry') : t('task.resume')"
           @click="emit('resume', task.id)"
         >
           ▶
@@ -216,13 +234,13 @@ function onRemoveClick(e: MouseEvent): void {
           :title="
             confirmRemove
               ? confirmDeleteFiles
-                ? '再次点击：删除任务与文件'
-                : '再次点击：删除任务（Shift+点击同时删除文件）'
-              : '删除任务'
+                ? t('task.removeConfirmFiles')
+                : t('task.removeConfirmKeep')
+              : t('task.remove')
           "
           @click="onRemoveClick"
         >
-          {{ confirmRemove ? "确认" : "✕" }}
+          {{ confirmRemove ? t("task.confirm") : "✕" }}
         </button>
       </div>
     </div>
@@ -237,14 +255,14 @@ function onRemoveClick(e: MouseEvent): void {
       </div>
       <div class="stats">
         <span class="mono">
-          <template v-if="segMode && unknown">{{ fmtBytes(task.downloaded) }} · 分片 {{ segDone }}/{{ task.chunks.length }}</template>
-          <template v-else-if="segMode">{{ fmtBytes(task.downloaded) }} / {{ fmtBytes(task.total) }} · {{ task.chunks.length }} 分片</template>
-          <template v-else-if="unknown">{{ fmtBytes(task.downloaded) }}（大小未知）</template>
-          <template v-else>{{ fmtBytes(task.downloaded) }} / {{ fmtBytes(task.total) }}</template>
+          <template v-if="segMode && unknown">{{ t("task.statSegUnknown", { bytes: fmtBytes(task.downloaded), done: segDone, total: task.chunks.length }) }}</template>
+          <template v-else-if="segMode">{{ t("task.statSegKnown", { bytes: fmtBytes(task.downloaded), total: fmtBytes(task.total), count: task.chunks.length }) }}</template>
+          <template v-else-if="unknown">{{ t("task.statUnknown", { bytes: fmtBytes(task.downloaded) }) }}</template>
+          <template v-else>{{ t("task.statKnown", { bytes: fmtBytes(task.downloaded), total: fmtBytes(task.total) }) }}</template>
         </span>
         <span v-if="active" class="mono speed">{{ fmtSpeed(task.speedBps) }}</span>
         <span v-if="task.status === 'downloading' && !unknown" class="mono dim">
-          剩余 {{ fmtEta(task.downloaded, task.total, task.speedBps) }}
+          {{ t("task.eta", { eta: fmtEta(task.downloaded, task.total, task.speedBps) }) }}
         </span>
         <span class="grow" />
         <span v-if="hasSegments" class="seg-pct mono">{{ unknown && !segMode ? "" : pct.toFixed(1) + "%" }}</span>
@@ -256,7 +274,7 @@ function onRemoveClick(e: MouseEvent): void {
       <div
         v-if="hasSegments"
         class="seg-strip"
-        :title="segMode ? `分片视图：共 ${task.chunks.length} 个分片，正在下载 ${segFetching.size} 个` : `文件分段视图（共 ${task.chunks.length} 段）`"
+        :title="segMode ? t('task.stripSeg', { count: task.chunks.length, live: segFetching.size }) : t('task.stripBytes', { count: task.chunks.length })"
       >
       <div
         v-for="(cell, i) in segStrip.cells"
@@ -276,12 +294,12 @@ function onRemoveClick(e: MouseEvent): void {
     <div v-if="showSegments && hasSegments" class="seg-table">
       <template v-if="segMode">
         <div class="seg-table-head seg-head-3">
-          <span>分片</span><span>状态</span><span>进度</span>
+          <span>{{ t("task.segHeadIndex") }}</span><span>{{ t("task.segHeadState") }}</span><span>{{ t("task.segHeadProgress") }}</span>
         </div>
         <div v-for="c in task.chunks" :key="c.index" class="seg-row seg-row-3">
           <span class="idx">#{{ c.index + 1 }}</span>
-          <span :class="{ running: segState(c) === '下载中', done: segState(c) === '已完成' }">
-            {{ segState(c) }}
+          <span :class="{ running: segState(c) === 'downloading', done: segState(c) === 'done' }">
+            {{ segStateText(c) }}
           </span>
           <span class="mini-bar">
             <span class="mini-fill" :style="{ width: (c.downloaded >= 2 ? 100 : c.downloaded === 1 ? 50 : 0) + '%' }" />
@@ -290,14 +308,14 @@ function onRemoveClick(e: MouseEvent): void {
       </template>
       <template v-else>
         <div class="seg-table-head">
-          <span>线程</span><span>起始位置</span><span>已下载 / 段大小</span><span>状态</span><span>进度</span>
+          <span>{{ t("task.chunkHeadIndex") }}</span><span>{{ t("task.chunkHeadStart") }}</span><span>{{ t("task.chunkHeadSize") }}</span><span>{{ t("task.segHeadState") }}</span><span>{{ t("task.segHeadProgress") }}</span>
         </div>
         <div v-for="c in task.chunks" :key="c.index" class="seg-row">
           <span class="idx">#{{ c.index + 1 }}</span>
           <span class="mono">{{ chunkStartPct(c) }}</span>
           <span class="mono">{{ fmtBytes(c.downloaded) }} / {{ fmtBytes(chunkLen(c)) }}</span>
-          <span :class="{ running: chunkState(c) === '接收数据', done: chunkState(c) === '已完成' }">
-            {{ chunkState(c) }}
+          <span :class="{ running: chunkState(c) === 'receiving', done: chunkState(c) === 'done' }">
+            {{ chunkStateText(c) }}
           </span>
           <span class="mini-bar"><span class="mini-fill" :style="{ width: (Math.min(1, chunkLen(c) ? c.downloaded / chunkLen(c) : 1) * 100) + '%' }" /></span>
         </div>

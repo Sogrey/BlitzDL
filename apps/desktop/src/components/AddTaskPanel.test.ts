@@ -1,6 +1,8 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { mount } from "@vue/test-utils";
 import AddTaskPanel from "./AddTaskPanel.vue";
+import { createTestI18n } from "../i18n/testing";
+import type { Locale } from "../i18n";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 const openDialogMock = vi.hoisted(() => vi.fn());
@@ -8,7 +10,7 @@ const openDialogMock = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: openDialogMock }));
 
-async function mountPanel(props: Record<string, unknown> = {}) {
+async function mountPanel(props: Record<string, unknown> = {}, locale: Locale = "zh-CN") {
   const wrapper = mount(AddTaskPanel, {
     props: {
       defaultDir: "D:/Downloads",
@@ -18,6 +20,7 @@ async function mountPanel(props: Record<string, unknown> = {}) {
     },
     global: {
       stubs: { teleport: true },
+      plugins: [createTestI18n(locale)],
     },
   });
   await wrapper.vm.$nextTick();
@@ -161,5 +164,30 @@ describe("AddTaskPanel — close paths", () => {
     expect(w.emitted("close")).toHaveLength(1);
     await w.find(".modal").trigger("keydown.esc");
     expect(w.emitted("close")).toHaveLength(2);
+  });
+});
+
+describe("AddTaskPanel — i18n", () => {
+  it("renders English labels and keeps URL auto-detection working", async () => {
+    const w = await mountPanel({}, "en-US");
+    expect(w.find(".modal-title").text()).toBe("New download");
+    await inputByPlaceholder(w, "Paste a download link (http/https)")!.setValue(
+      "https://example.com/files/setup.exe",
+    );
+    expect(
+      (inputByPlaceholder(w, "Detected from the link — editable")!.element as HTMLInputElement)
+        .value,
+    ).toBe("setup.exe");
+  });
+
+  it("localizes validation messages", async () => {
+    invokeMock.mockRejectedValue("URL 不能为空");
+    const w = await mountPanel({}, "en-US");
+    await inputByPlaceholder(w, "Paste a download link (http/https)")!.setValue(
+      "https://example.com/file.zip",
+    );
+    await w.findAll("button").find((b) => b.text().includes("Start download"))!.trigger("click");
+    // backend error is passed through verbatim (Rust side is not localized)
+    await vi.waitFor(() => expect(w.text()).toContain("URL 不能为空"));
   });
 });

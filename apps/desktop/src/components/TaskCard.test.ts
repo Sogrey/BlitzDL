@@ -1,6 +1,8 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import TaskCard from "./TaskCard.vue";
+import { createTestI18n } from "../i18n/testing";
+import type { Locale } from "../i18n";
 import type { TaskInfo } from "../types";
 
 function task(partial: Partial<TaskInfo> = {}): TaskInfo {
@@ -28,7 +30,11 @@ function task(partial: Partial<TaskInfo> = {}): TaskInfo {
   };
 }
 
-const mountCard = (t: TaskInfo) => mount(TaskCard, { props: { task: t } });
+const mountCard = (taskDef: TaskInfo, locale: Locale = "zh-CN") =>
+  mount(TaskCard, {
+    props: { task: taskDef },
+    global: { plugins: [createTestI18n(locale)] },
+  });
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
@@ -40,6 +46,13 @@ describe("TaskCard — status rendering", () => {
   it("shows the localized status badge", () => {
     const w = mountCard(task({ status: "paused" }));
     expect(w.find(".badge").text()).toBe("已暂停");
+  });
+
+  it("switches the badge and tooltips with the UI language", () => {
+    const w = mountCard(task({ status: "paused" }), "en-US");
+    expect(w.find(".badge").text()).toBe("Paused");
+    const titles = w.findAll("button").map((b) => b.attributes("title"));
+    expect(titles).toContain("Resume");
   });
 
   it("shows the resumed/断点续传 chip only for restored tasks", () => {

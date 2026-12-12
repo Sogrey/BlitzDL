@@ -12,10 +12,13 @@ vi.mock("@tauri-apps/plugin-process", () => ({
 }));
 
 import { useUpdater } from "./useUpdater";
+import { createTestI18n, testTranslator } from "../i18n/testing";
+import type { Locale } from "../i18n";
 
-function makeUpdater() {
+function makeUpdater(locale: Locale = "zh-CN") {
   const appVersion = ref("1.2.3");
-  const u = useUpdater(appVersion);
+  const t = testTranslator(createTestI18n(locale));
+  const u = useUpdater(appVersion, t);
   return { appVersion, ...u };
 }
 
@@ -65,6 +68,13 @@ describe("checkForUpdate — silent (startup auto-check)", () => {
     tickSeconds(30);
     expect(u.updState.value).toBe("available");
     expect(u.updCountdown.value).toBe(0);
+  });
+  it("renders the banner in English when that is the UI language", async () => {
+    checkMock.mockResolvedValue({ version: "2.0.0" });
+    const u = makeUpdater("en-US");
+    await u.checkForUpdate(true);
+    expect(u.updState.value).toBe("available");
+    expect(u.updMsg.value).toBe("New version v2.0.0 available (current v1.2.3)");
   });
 });
 

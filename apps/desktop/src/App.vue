@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { useI18n } from "vue-i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
@@ -7,9 +8,12 @@ import AddTaskPanel from "./components/AddTaskPanel.vue";
 import TaskCard from "./components/TaskCard.vue";
 import { useTasks } from "./composables/useTasks";
 import { useUpdater } from "./composables/useUpdater";
+import { otherLocale, persistLocale } from "./i18n";
 import { fmtBytes } from "./lib/format";
 import { isRunning } from "./types";
 import type { ResumableEntry } from "./types";
+
+const { t, locale } = useI18n();
 
 const { list, init, rescan, pause, resume, remove, setGlobalLimit, getGlobalLimit } = useTasks();
 
@@ -41,15 +45,25 @@ const {
   installUpdate,
   dismissUpdate,
   destroy: destroyUpdater,
-} = useUpdater(appVersion);
+} = useUpdater(appVersion, t);
 
-const LIMIT_OPTIONS: { label: string; value: number | null }[] = [
-  { label: "不限速", value: null },
+/** "No limit" is localized, so the option list is rebuilt per render. */
+const limitOptions = computed<{ label: string; value: number | null }[]>(() => [
+  { label: t("app.noLimit"), value: null },
   { label: "1 MB/s", value: 1_000_000 },
   { label: "2 MB/s", value: 2_000_000 },
   { label: "5 MB/s", value: 5_000_000 },
   { label: "10 MB/s", value: 10_000_000 },
-];
+]);
+
+/** One-click language toggle. Sets this component's own composer (which
+ * IS the global one in the app — app.use(i18n)) and persists the choice,
+ * so injected test instances switch just as independently. */
+function toggleLanguage(): void {
+  const next = otherLocale(locale.value);
+  locale.value = next;
+  persistLocale(next);
+}
 
 const runningCount = computed(
   () => list.value.filter((t) => isRunning(t.status)).length,
@@ -124,11 +138,11 @@ async function installExtAdmin(): Promise<void> {
     const browsers = await invoke<string[]>("install_browser_extension_admin");
     extResult.value = {
       ok: true,
-      text: `已为 ${browsers.join(" / ")} 设置强制安装。重启浏览器后扩展自动启用，无需手动开启。${
-        browsers.includes("Microsoft Edge")
+      text:
+        t("app.extensionPanel.adminOk", { browsers: browsers.join(" / ") }) +
+        (browsers.includes("Microsoft Edge")
           ? ""
-          : "（Microsoft Edge 非企业域环境下仅允许商店扩展，请用下方引导式安装）"
-      }`,
+          : t("app.extensionPanel.adminEdgeNote")),
     };
   } catch (e) {
     extResult.value = { ok: false, text: String(e) };
@@ -142,7 +156,7 @@ async function removeExtAdmin(): Promise<void> {
   extRemoving.value = true;
   try {
     await invoke("remove_browser_extension_admin");
-    extResult.value = { ok: true, text: "已移除强制安装策略。浏览器重启后扩展不再自动加载。" };
+    extResult.value = { ok: true, text: t("app.extensionPanel.removed") };
   } catch (e) {
     extResult.value = { ok: false, text: String(e) };
   } finally {
@@ -167,8 +181,8 @@ async function guideInstall(): Promise<void> {
     extResult.value = {
       ok: true,
       text: extPath.value
-        ? "已打开扩展管理页，扩展路径已复制到剪贴板。接下来：① 开启「开发人员模式」；② 点「加载解压缩的扩展」，在弹窗顶部的路径栏粘贴（Ctrl+V）并回车。"
-        : "已打开扩展管理页。未找到随包扩展目录，请先从 GitHub Release 下载 blitzdl-extension 压缩包并解压。",
+        ? t("app.extensionPanel.guidedOkWithPath")
+        : t("app.extensionPanel.guidedOkNoPath"),
     };
   } catch (e) {
     extResult.value = { ok: false, text: String(e) };
@@ -251,21 +265,26 @@ onUnmounted(() => {
           />
         </svg>
         <span class="title">BlitzDL</span>
-        <button class="ver-link" type="button" title="点击检查更新" @click="checkForUpdate()">
-          {{ appVersion ? `v${appVersion}` : "版本" }}
+        <button
+          class="ver-link"
+          type="button"
+          :title="t('app.checkUpdateTitle')"
+          @click="checkForUpdate()"
+        >
+          {{ appVersion ? `v${appVersion}` : t("app.versionFallback") }}
         </button>
-        <span class="tagline">多线程下载器</span>
+        <span class="tagline">{{ t("app.tagline") }}</span>
       </div>
 
       <div class="top-right">
         <label class="limit">
-          <span class="limit-label">全局限速</span>
+          <span class="limit-label">{{ t("app.globalLimit") }}</span>
           <select
             :value="globalLimitRaw"
             @change="onGlobalLimit(($event.target as HTMLSelectElement).value === '' ? null : Number(($event.target as HTMLSelectElement).value))"
           >
             <option
-              v-for="opt in LIMIT_OPTIONS"
+              v-for="opt in limitOptions"
               :key="String(opt.value)"
               :value="opt.value ?? ''"
               :selected="globalLimitRaw === opt.value"
@@ -274,23 +293,35 @@ onUnmounted(() => {
             </option>
           </select>
         </label>
-        <button class="btn ghost small" type="button" title="安装 Chrome/Edge 接管下载的浏览器扩展" @click="showExtGuide = !showExtGuide">
-          扩展
+        <button class="btn ghost small lang-btn" type="button" :title="t('app.language.switch')" @click="toggleLanguage">
+          <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2" />
+            <path
+              d="M3 12h18M12 3c2.4 2.6 2.4 15.4 0 18-2.4-2.6-2.4-15.4 0-18z"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+            />
+          </svg>
+          {{ t("app.language.short") }}
         </button>
-        <button class="btn ghost small" type="button" title="在默认下载目录中查找未完成任务" @click="scanForResumables">
-          恢复任务
+        <button class="btn ghost small" type="button" :title="t('app.extensionTitle')" @click="showExtGuide = !showExtGuide">
+          {{ t("app.extension") }}
+        </button>
+        <button class="btn ghost small" type="button" :title="t('app.resumablesTitle')" @click="scanForResumables">
+          {{ t("app.resumables") }}
         </button>
         <button class="btn primary" type="button" @click="showAdd = true">
-          ＋ 新建下载
+          {{ t("app.newDownload") }}
         </button>
       </div>
     </header>
 
     <div v-if="updMsg" class="updbar" :class="`upd-${updState}`">
       <span class="upd-text">{{ updMsg
-        }}<span v-if="updCountdown > 0" class="upd-count">（{{ updCountdown }} 秒后自动关闭）</span></span>
+        }}<span v-if="updCountdown > 0" class="upd-count">{{ t("app.update.countdown", { seconds: updCountdown }) }}</span></span>
       <button v-if="updState === 'available'" class="btn primary small" type="button" @click="installUpdate">
-        下载并安装
+        {{ t("app.update.install") }}
       </button>
       <button
         v-if="updState !== 'checking' && updState !== 'downloading'"
@@ -298,7 +329,7 @@ onUnmounted(() => {
         type="button"
         @click="dismissUpdate"
       >
-        关闭
+        {{ t("app.update.close") }}
       </button>
     </div>
 
@@ -311,64 +342,66 @@ onUnmounted(() => {
         :key="addQueue[0]"
         :default-dir="defaultDir"
         :initial-url="addQueue[0]"
-        :queue-label="addQueue.length > 1 ? `（还剩 ${addQueue.length - 1} 个待确认）` : ''"
+        :queue-label="addQueue.length > 1 ? t('addTask.queue', { count: addQueue.length - 1 }) : ''"
         @close="onAddClose"
         @added="rescan"
       />
 
       <div v-if="showExtGuide" class="panel ext-panel">
         <div class="resumables-head">
-          <span>浏览器接管 — 安装 Chrome / Edge 扩展</span>
-          <button class="btn ghost small" @click="showExtGuide = false">关闭</button>
+          <span>{{ t("app.extensionPanel.title") }}</span>
+          <button class="btn ghost small" @click="showExtGuide = false">{{ t("app.extensionPanel.close") }}</button>
         </div>
 
         <!-- Admin one-click: force-install via HKLM policy -->
         <div class="ext-oneclick">
           <button class="btn primary" :disabled="extInstalling" @click="installExtAdmin">
-            {{ extInstalling ? "正在安装（请确认 UAC）…" : "一键安装到浏览器" }}
+            {{ extInstalling ? t("app.extensionPanel.oneClickBusy") : t("app.extensionPanel.oneClick") }}
           </button>
-          <span class="ext-oneclick-hint">需一次管理员确认；Chrome 重启后自动启用；Edge 非域环境用引导式</span>
+          <span class="ext-oneclick-hint">{{ t("app.extensionPanel.oneClickHint") }}</span>
         </div>
         <p v-if="extResult" class="hint" :class="extResult.ok ? 'ext-ok' : 'ext-err'">{{ extResult.text }}</p>
 
         <div class="ext-alt-row">
-          <button class="btn ghost small" :disabled="extInstalling" @click="guideInstall">引导式安装（无需管理员）</button>
-          <button class="btn ghost small" :disabled="extRemoving" @click="removeExtAdmin">移除浏览器集成</button>
+          <button class="btn ghost small" :disabled="extInstalling" @click="guideInstall">{{ t("app.extensionPanel.guided") }}</button>
+          <button class="btn ghost small" :disabled="extRemoving" @click="removeExtAdmin">{{ t("app.extensionPanel.remove") }}</button>
         </div>
 
         <details class="ext-manual">
-          <summary>手动加载（开发者模式，备用方案）</summary>
+          <summary>{{ t("app.extensionPanel.manualSummary") }}</summary>
           <ol class="ext-steps">
-            <li>浏览器打开 <code>edge://extensions</code>（Chrome 为 <code>chrome://extensions</code>）</li>
-            <li>开启「开发人员模式」</li>
-            <li>点击「加载解压缩的扩展」，选择下面这个目录</li>
+            <li>
+              {{ t("app.extensionPanel.step1a") }}<code>edge://extensions</code>{{ t("app.extensionPanel.step1b") }}<code>chrome://extensions</code>{{ t("app.extensionPanel.step1c") }}
+            </li>
+            <li>{{ t("app.extensionPanel.step2") }}</li>
+            <li>{{ t("app.extensionPanel.step3") }}</li>
           </ol>
           <div class="ext-path">
-            <code class="ext-path-text" :title="extPath">{{ extPath || "（未找到随包扩展：请从仓库 apps/extension 目录加载）" }}</code>
+            <code class="ext-path-text" :title="extPath">{{ extPath || t("app.extensionPanel.pathMissing") }}</code>
             <template v-if="extPath">
-              <button class="btn ghost small" @click="copyExtPath">{{ extCopied ? "已复制" : "复制路径" }}</button>
-              <button class="btn ghost small" @click="openExtFolder">打开文件夹</button>
+              <button class="btn ghost small" @click="copyExtPath">{{ extCopied ? t("app.extensionPanel.copied") : t("app.extensionPanel.copyPath") }}</button>
+              <button class="btn ghost small" @click="openExtFolder">{{ t("app.extensionPanel.openFolder") }}</button>
             </template>
           </div>
         </details>
 
-        <p class="hint">启用后，网页点击下载会自动唤起 BlitzDL 并预填任务（首次需在浏览器确认弹窗点「打开」）。按住 Alt 点击下载可临时留在浏览器。</p>
+        <p class="hint">{{ t("app.extensionPanel.hint") }}</p>
       </div>
 
       <div v-if="showResumables" class="resumables panel">
         <div class="resumables-head">
-          <span>在 {{ defaultDir }} 发现 {{ resumables.length }} 个未完成任务</span>
+          <span>{{ t("app.resumablePanel.found", { dir: defaultDir, count: resumables.length }) }}</span>
           <div>
-            <button v-if="resumables.length" class="btn ghost small" @click="resumeAll">全部恢复</button>
-            <button class="btn ghost small" @click="showResumables = false">关闭</button>
+            <button v-if="resumables.length" class="btn ghost small" @click="resumeAll">{{ t("app.resumablePanel.all") }}</button>
+            <button class="btn ghost small" @click="showResumables = false">{{ t("app.resumablePanel.close") }}</button>
           </div>
         </div>
-        <div v-if="scanning" class="hint">扫描中…</div>
-        <div v-else-if="!resumables.length" class="hint">没有发现可恢复的下载记录</div>
+        <div v-if="scanning" class="hint">{{ t("app.resumablePanel.scanning") }}</div>
+        <div v-else-if="!resumables.length" class="hint">{{ t("app.resumablePanel.none") }}</div>
         <div v-for="r in resumables" :key="r.metaPath" class="resumable-row">
           <span class="r-name" :title="r.url">{{ r.filename }}</span>
           <span class="r-meta">{{ fmtBytes(r.downloaded) }} / {{ fmtBytes(r.total) }}</span>
-          <button class="btn primary small" @click="resumeOne(r)">恢复</button>
+          <button class="btn primary small" @click="resumeOne(r)">{{ t("app.resumablePanel.one") }}</button>
         </div>
       </div>
 
@@ -392,18 +425,18 @@ onUnmounted(() => {
             stroke-width="1.2"
           />
         </svg>
-        <p class="empty-title">还没有下载任务</p>
-        <p class="empty-hint">点击右上角「新建下载」，把链接粘进来就行</p>
-        <p class="empty-hint dim">支持多线程分块 · 断点续传 · 限速 · SHA256/MD5 校验 · 代理</p>
+        <p class="empty-title">{{ t("app.empty.title") }}</p>
+        <p class="empty-hint">{{ t("app.empty.hint") }}</p>
+        <p class="empty-hint dim">{{ t("app.empty.features") }}</p>
       </div>
     </main>
 
     <footer class="statusbar">
-      <span>共 {{ list.length }} 项</span>
-      <span>下载中 {{ runningCount }}</span>
-      <span>已完成 {{ doneCount }}</span>
+      <span>{{ t("app.statusbar.total", { count: list.length }) }}</span>
+      <span>{{ t("app.statusbar.running", { count: runningCount }) }}</span>
+      <span>{{ t("app.statusbar.done", { count: doneCount }) }}</span>
       <span class="grow" />
-      <button class="logs-btn" type="button" title="打开日志目录" @click="openLogsDir">
+      <button class="logs-btn" type="button" :title="t('app.statusbar.logsTitle')" @click="openLogsDir">
         <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
           <path
             d="M6 2h8l4 4v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm8 0v4h4M8 12h8M8 16h5"
@@ -414,9 +447,9 @@ onUnmounted(() => {
             stroke-linejoin="round"
           />
         </svg>
-        <span>日志</span>
+        <span>{{ t("app.statusbar.logs") }}</span>
       </button>
-      <span class="dim">默认保存：{{ defaultDir || "…" }}</span>
+      <span class="dim">{{ t("app.statusbar.defaultDir", { dir: defaultDir || "…" }) }}</span>
     </footer>
   </div>
 </template>
@@ -483,6 +516,17 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* Globe + locale short code, sized like the other top-bar text buttons. */
+.lang-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lang-btn svg {
+  flex-shrink: 0;
 }
 
 .updbar {

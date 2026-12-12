@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fmtBytes, fmtEta, fmtSpeed, percent, statusText } from "./format";
+import { fmtBytes, fmtEta, fmtSpeed, percent, statusKey } from "./format";
 
 describe("fmtBytes", () => {
   it("formats sub-KiB values with the B unit", () => {
@@ -82,18 +82,19 @@ describe("percent", () => {
   });
 });
 
-describe("statusText", () => {
-  it("maps every backend status to its Chinese label", () => {
-    expect(statusText("queued")).toBe("排队中");
-    expect(statusText("resolving")).toBe("解析中");
-    expect(statusText("downloading")).toBe("下载中");
-    expect(statusText("paused")).toBe("已暂停");
-    expect(statusText("verifying")).toBe("校验中");
-    expect(statusText("completed")).toBe("已完成");
-    expect(statusText("failed")).toBe("失败");
+describe("statusKey", () => {
+  it("maps every backend status to its i18n key", () => {
+    expect(statusKey("queued")).toBe("status.queued");
+    expect(statusKey("resolving")).toBe("status.resolving");
+    expect(statusKey("downloading")).toBe("status.downloading");
+    expect(statusKey("paused")).toBe("status.paused");
+    expect(statusKey("verifying")).toBe("status.verifying");
+    expect(statusKey("completed")).toBe("status.completed");
+    expect(statusKey("failed")).toBe("status.failed");
   });
 
-  it("passes unknown statuses through unchanged", () => {
-    expect(statusText("weird")).toBe("weird");
+  it("returns null for unknown statuses so callers can show the raw value", () => {
+    expect(statusKey("weird")).toBeNull();
+    expect(statusKey("")).toBeNull();
   });
 });

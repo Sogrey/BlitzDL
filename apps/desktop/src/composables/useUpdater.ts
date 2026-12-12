@@ -1,6 +1,7 @@
 import { ref, type Ref } from "vue";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { exit, relaunch } from "@tauri-apps/plugin-process";
+import type { Translate } from "../i18n";
 
 /** Self-update UX state machine, extracted from App.vue for testability.
  *
@@ -25,7 +26,11 @@ const LATEST_BANNER_SECONDS = 5;
  * "installing…" banner has time to paint. */
 const POST_INSTALL_DELAY_MS = 900;
 
-export function useUpdater(appVersion: Ref<string>) {
+/** Translation function injected by the caller (components pass `useI18n().t`,
+ * tests pass a plain translator) — keeps this state machine UI-free and
+ * switchable per language. The type lives in ../i18n. */
+
+export function useUpdater(appVersion: Ref<string>, t: Translate) {
   const updState = ref<
     "idle" | "checking" | "latest" | "available" | "downloading" | "error"
   >("idle");
@@ -76,26 +81,29 @@ export function useUpdater(appVersion: Ref<string>) {
     // A new check supersedes whatever banner (and countdown) is showing.
     cancelBannerCountdown();
     updState.value = "checking";
-    if (!silent) updMsg.value = "正在检查更新…";
+    if (!silent) updMsg.value = t("app.update.checking");
     try {
       const update = await check();
       if (!update) {
         updState.value = "idle";
         if (!silent) {
           updState.value = "latest";
-          updMsg.value = `已是最新版本 v${appVersion.value}`;
+          updMsg.value = t("app.update.latest", { version: appVersion.value });
           startBannerCountdown();
         }
         return;
       }
       pendingUpdate = update;
       updState.value = "available";
-      updMsg.value = `发现新版本 v${update.version}（当前 v${appVersion.value}）`;
+      updMsg.value = t("app.update.available", {
+        version: update.version,
+        current: appVersion.value,
+      });
     } catch (e) {
       updState.value = "idle";
       if (!silent) {
         updState.value = "error";
-        updMsg.value = `检查更新失败：${String(e)}`;
+        updMsg.value = t("app.update.checkFailed", { error: String(e) });
         startBannerCountdown();
       }
     }
@@ -104,7 +112,7 @@ export function useUpdater(appVersion: Ref<string>) {
   async function installUpdate(): Promise<void> {
     if (!pendingUpdate) return;
     updState.value = "downloading";
-    updMsg.value = "正在下载更新…";
+    updMsg.value = t("app.update.downloading");
     updPct.value = 0;
     let total = 0;
     let got = 0;
@@ -116,9 +124,9 @@ export function useUpdater(appVersion: Ref<string>) {
           got += ev.data.chunkLength;
           if (total > 0)
             updPct.value = Math.min(100, Math.round((got / total) * 100));
-          updMsg.value = `正在下载更新… ${updPct.value}%`;
+          updMsg.value = t("app.update.downloadingPct", { percent: updPct.value });
         } else if (ev.event === "Finished") {
-          updMsg.value = "下载完成，正在安装…";
+          updMsg.value = t("app.update.downloaded");
         }
       });
       // Windows: the passive NSIS installer must be able to replace
@@ -128,19 +136,19 @@ export function useUpdater(appVersion: Ref<string>) {
       // macOS/Linux: the updater replaces the bundle and needs a restart.
       if (isWindows()) {
         updState.value = "downloading";
-        updMsg.value = "安装中，应用即将退出…";
+        updMsg.value = t("app.update.installing");
         setTimeout(() => {
           void exit(0);
         }, POST_INSTALL_DELAY_MS);
       } else {
-        updMsg.value = "安装完成，正在重启…";
+        updMsg.value = t("app.update.restarting");
         setTimeout(() => {
           void relaunch();
         }, POST_INSTALL_DELAY_MS);
       }
     } catch (e) {
       updState.value = "error";
-      updMsg.value = `更新失败：${String(e)}`;
+      updMsg.value = t("app.update.failed", { error: String(e) });
     }
   }
 

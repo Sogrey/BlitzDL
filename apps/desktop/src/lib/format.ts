@@ -27,15 +27,19 @@ export const percent = (downloaded: number, total: number): number => {
   return Math.min(100, (downloaded / total) * 100);
 };
 
-export function statusText(status: string): string {
-  const map: Record<string, string> = {
-    queued: "排队中",
-    resolving: "解析中",
-    downloading: "下载中",
-    paused: "已暂停",
-    verifying: "校验中",
-    completed: "已完成",
-    failed: "失败",
-  };
-  return map[status] ?? status;
+/** i18n key for a backend task status (`status.<name>`), or null for values
+ * we do not know — callers then show the raw status instead of a blank. */
+export function statusKey(status: string): string | null {
+  switch (status) {
+    case "queued":
+    case "resolving":
+    case "downloading":
+    case "paused":
+    case "verifying":
+    case "completed":
+    case "failed":
+      return `status.${status}`;
+    default:
+      return null;
+  }
 }

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+
 
 const props = withDefaults(
   defineProps<{
@@ -14,6 +16,8 @@ const props = withDefaults(
   { initialUrl: "", queueLabel: "" },
 );
 const emit = defineEmits<{ (e: "close"): void; (e: "added"): void }>();
+
+const { t } = useI18n();
 
 const url = ref(props.initialUrl);
 const dir = ref(props.defaultDir);
@@ -93,7 +97,7 @@ async function pickDirectory(): Promise<void> {
     const selected = await open({
       directory: true,
       multiple: false,
-      title: "选择保存目录",
+      title: t("addTask.pickTitle"),
       defaultPath: dir.value || undefined,
     });
     if (typeof selected === "string" && selected) {
@@ -109,11 +113,11 @@ async function pickDirectory(): Promise<void> {
 async function submit(): Promise<void> {
   error.value = "";
   if (!urlOk.value) {
-    error.value = "请输入合法的 http(s) 链接";
+    error.value = t("addTask.errUrl");
     return;
   }
   if (!dirOk.value) {
-    error.value = "请填写保存目录";
+    error.value = t("addTask.errDir");
     return;
   }
   submitting.value = true;
@@ -157,20 +161,20 @@ async function submit(): Promise<void> {
         class="modal"
         role="dialog"
         aria-modal="true"
-        aria-label="新建下载"
+        :aria-label="t('addTask.title')"
         @keydown.esc="emit('close')"
       >
         <div class="modal-head">
-          <span class="modal-title">新建下载<template v-if="queueLabel"><span class="queue-label">{{ queueLabel }}</span></template></span>
-          <button class="modal-close" type="button" title="关闭" @click="emit('close')">✕</button>
+          <span class="modal-title">{{ t("addTask.title") }}<template v-if="queueLabel"><span class="queue-label">{{ queueLabel }}</span></template></span>
+          <button class="modal-close" type="button" :title="t('addTask.close')" @click="emit('close')">✕</button>
         </div>
 
         <div class="modal-body">
           <label class="field">
-            <span class="label">下载链接</span>
+            <span class="label">{{ t("addTask.url") }}</span>
             <input
               v-model="url"
-              placeholder="粘贴下载链接（http/https）"
+              :placeholder="t('addTask.urlPlaceholder')"
               autofocus
               @keyup.enter="submit"
             />
@@ -178,13 +182,13 @@ async function submit(): Promise<void> {
 
           <div class="row">
             <label class="field dir-field">
-              <span class="label">保存到</span>
+              <span class="label">{{ t("addTask.dir") }}</span>
               <div class="dir-control">
-                <input v-model="dir" placeholder="下载目录" />
+                <input v-model="dir" :placeholder="t('addTask.dirPlaceholder')" />
                 <button
                   class="btn pick"
                   type="button"
-                  title="浏览目录"
+                  :title="t('addTask.pick')"
                   :disabled="picking"
                   @click="pickDirectory"
                 >
@@ -193,10 +197,10 @@ async function submit(): Promise<void> {
               </div>
             </label>
             <label class="field name-field">
-              <span class="label">文件名</span>
+              <span class="label">{{ t("addTask.filename") }}</span>
               <input
                 v-model="filename"
-                placeholder="从链接自动识别，可修改"
+                :placeholder="t('addTask.filenamePlaceholder')"
                 @input="onFilenameInput"
               />
             </label>
@@ -204,45 +208,45 @@ async function submit(): Promise<void> {
 
           <div class="row">
             <label class="field">
-              <span class="label">并发线程</span>
+              <span class="label">{{ t("addTask.threads") }}</span>
               <input v-model.number="threads" type="number" min="1" max="64" />
             </label>
             <label class="field">
-              <span class="label">限速</span>
-              <input v-model="limitText" placeholder="如 2MB（留空不限）" />
+              <span class="label">{{ t("addTask.limit") }}</span>
+              <input v-model="limitText" :placeholder="t('addTask.limitPlaceholder')" />
             </label>
           </div>
 
           <button class="toggle" type="button" @click="advanced = !advanced">
-            {{ advanced ? "收起更多选项" : "更多选项" }}
+            {{ advanced ? t("addTask.less") : t("addTask.more") }}
             <span class="chevron" :class="{ open: advanced }">▸</span>
           </button>
 
           <div v-if="advanced" class="advanced">
             <div class="row">
               <label class="field">
-                <span class="label">SHA256 / MD5 校验</span>
-                <input v-model="checksum" placeholder="如 sha256:<hex>（可选）" />
+                <span class="label">{{ t("addTask.checksum") }}</span>
+                <input v-model="checksum" :placeholder="t('addTask.checksumPlaceholder')" />
               </label>
               <label class="field">
-                <span class="label">User-Agent</span>
-                <input v-model="userAgent" placeholder="默认 blitzdl/<version>" />
+                <span class="label">{{ t("addTask.userAgent") }}</span>
+                <input v-model="userAgent" :placeholder="t('addTask.userAgentPlaceholder')" />
               </label>
             </div>
             <label class="field">
-              <span class="label">代理</span>
-              <input v-model="proxy" placeholder="如 http://127.0.0.1:7897（可选）" />
+              <span class="label">{{ t("addTask.proxy") }}</span>
+              <input v-model="proxy" :placeholder="t('addTask.proxyPlaceholder')" />
             </label>
-            <label class="check-row" title="视频页在 HTML 中找不到直链时，调用内置托管的 yt-dlp 提取（首次使用会自动下载官方二进制）">
+            <label class="check-row" :title="t('addTask.ytdlpTitle')">
               <input v-model="allowYtdlp" type="checkbox" />
-              <span>视频页自动解析（内置 yt-dlp 兑底）</span>
+              <span>{{ t("addTask.ytdlp") }}</span>
             </label>
             <label class="field">
-              <span class="label">自定义请求头（每行一个 `Name: value`）</span>
+              <span class="label">{{ t("addTask.headers") }}</span>
               <textarea
                 v-model="headersText"
                 rows="3"
-                placeholder="Authorization: Bearer xxx&#10;Referer: https://example.com"
+                :placeholder="t('addTask.headersPlaceholder')"
               />
             </label>
           </div>
@@ -251,14 +255,14 @@ async function submit(): Promise<void> {
         <div class="modal-foot">
           <span v-if="error" class="error">{{ error }}</span>
           <div class="actions">
-            <button class="btn ghost" type="button" @click="emit('close')">取消</button>
+            <button class="btn ghost" type="button" @click="emit('close')">{{ t("addTask.cancel") }}</button>
             <button
               class="btn primary"
               type="button"
               :disabled="!urlOk || !dirOk || submitting"
               @click="submit"
             >
-              {{ submitting ? "添加中…" : "开始下载" }}
+              {{ submitting ? t("addTask.submitting") : t("addTask.submit") }}
             </button>
           </div>
         </div>
