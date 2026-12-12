@@ -6,12 +6,16 @@
 //! - events: `task-updated` / `task-removed` broadcast to the UI
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use blitzdl_core::checksum::ChecksumSpec;
 use blitzdl_core::engine::DownloadOptions;
 use blitzdl_core::manager::{DownloadManager, ManagerEvent, TaskInfo};
 use blitzdl_core::{util, Result};
 use tauri::{AppHandle, Emitter, Manager, State};
+
+mod store;
+use store::TaskStore;
 
 struct DesktopState {
     manager: DownloadManager,
@@ -99,6 +103,7 @@ struct AddTaskArgs {
 #[tauri::command]
 async fn add_task(
     state: State<'_, DesktopState>,
+    store: State<'_, Arc<TaskStore>>,
     args: AddTaskArgs,
 ) -> std::result::Result<u64, String> {
     if args.url.trim().is_empty() {
@@ -161,7 +166,14 @@ async fn add_task(
     if let Some(allow) = args.allow_ytdlp {
         opts.allow_ytdlp = allow;
     }
-    Ok(state.manager.add_task(opts))
+    // Persist the resumable options before handing them to the manager, so a
+    // restart can rebuild the task with the same headers/proxy/checksum.
+    let opts_for_store = opts.clone();
+    let id = state.manager.add_task(opts);
+    if let Some(info) = state.manager.task_info(id) {
+        store.upsert(info, Some(&opts_for_store));
+    }
+    Ok(id)
 }
 
 #[tauri::command]
@@ -206,10 +218,16 @@ fn global_limit(state: State<'_, DesktopState>) -> Option<u64> {
 #[tauri::command]
 async fn resume_from_meta(
     app: AppHandle,
+    store: State<'_, Arc<TaskStore>>,
     meta_path: String,
 ) -> std::result::Result<u64, String> {
     let manager = app.state::<DesktopState>().manager.clone();
-    manager.add_task_from_meta(std::path::Path::new(&meta_path))
+    let id = manager.add_task_from_meta(std::path::Path::new(&meta_path))?;
+    if let Some(info) = manager.task_info(id) {
+        let opts = manager.task_opts(id);
+        store.upsert(info, opts.as_ref());
+    }
+    Ok(id)
 }
 
 /// A resumable task found on disk.
@@ -653,6 +671,33 @@ pub fn run() -> Result<()> {
             pending_link: std::sync::Mutex::new(None),
         })
         .setup(move |app| {
+            // ---- task list persistence --------------------------------
+            // Snapshot every task into the app-data dir so the list survives
+            // a restart, and restore it *before* the frontend can ask for
+            // `list_tasks`. Restored tasks stay inert (paused) — nothing
+            // resumes downloading without the user pressing continue.
+            let store = {
+                let dir = app.path().app_data_dir().map_err(|e| {
+                    std::io::Error::other(format!("cannot resolve app data dir: {e}"))
+                })?;
+                std::fs::create_dir_all(&dir)?;
+                Arc::new(TaskStore::load(dir.join("tasks.json")))
+            };
+            {
+                let restored = store.records();
+                let manager = app.state::<DesktopState>().manager.clone();
+                // `restore_task` spawns its placeholder handle, which needs a
+                // Tokio context — `setup` runs on the main thread.
+                tauri::async_runtime::block_on(async move {
+                    for (info, opts) in restored {
+                        manager.restore_task(info, opts.to_opts());
+                    }
+                });
+            }
+            store.clone().spawn_flusher();
+            eprintln!("[blitzdl] task store: {}", store.path().display());
+            app.manage(store);
+
             // Dev builds can't rely on the installer having registered the
             // protocol; register it for the current user (HKCU). Release
             // builds get it from the NSIS template (deep_link_protocols).
@@ -676,9 +721,17 @@ pub fn run() -> Result<()> {
                 loop {
                     match rx.recv().await {
                         Ok(ManagerEvent::TaskUpdated(info)) => {
+                            // Progress events are frequent; the store coalesces
+                            // them behind a dirty flag and flushes on a timer.
+                            if let Some(store) = app.try_state::<Arc<TaskStore>>() {
+                                store.upsert(info.clone(), None);
+                            }
                             let _ = app.emit("task-updated", info);
                         }
                         Ok(ManagerEvent::TaskRemoved { id, deleted_files }) => {
+                            if let Some(store) = app.try_state::<Arc<TaskStore>>() {
+                                store.remove(id);
+                            }
                             let _ = app.emit(
                                 "task-removed",
                                 serde_json::json!({ "id": id, "deletedFiles": deleted_files }),
@@ -732,8 +785,19 @@ pub fn run() -> Result<()> {
         open_in_file_manager,
     ]);
 
-    builder
-        .run(tauri::generate_context!())
+    let app = builder
+        .build(tauri::generate_context!())
         .map_err(|e| blitzdl_core::Error::Other(e.into()))?;
+    // The store flushes on a timer; this closes the gap between the last
+    // progress event and the process going away (e.g. quitting mid-download).
+    app.run(|handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            if let Some(store) = handle.try_state::<Arc<TaskStore>>() {
+                if let Err(e) = store.flush() {
+                    eprintln!("[blitzdl] final task-store flush failed: {e}");
+                }
+            }
+        }
+    });
     Ok(())
 }
