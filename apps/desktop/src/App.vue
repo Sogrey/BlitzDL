@@ -36,6 +36,7 @@ const extResult = ref<{ ok: boolean; text: string } | null>(null);
 const appVersion = ref("");
 const updState = ref<"idle" | "checking" | "latest" | "available" | "downloading" | "error">("idle");
 const updMsg = ref("");
+const updCountdown = ref(0);
 const updPct = ref(0);
 let pendingUpdate: Update | null = null;
 
@@ -179,6 +180,8 @@ let unlistenDeepLink: UnlistenFn | null = null;
  * actually exists. Manual clicks always show full feedback. */
 async function checkForUpdate(silent = false): Promise<void> {
   if (updState.value === "checking" || updState.value === "downloading") return;
+  // A new check supersedes whatever banner (and countdown) is showing.
+  cancelBannerCountdown();
   updState.value = "checking";
   if (!silent) updMsg.value = "正在检查更新…";
   try {
@@ -188,6 +191,7 @@ async function checkForUpdate(silent = false): Promise<void> {
       if (!silent) {
         updState.value = "latest";
         updMsg.value = `已是最新版本 v${appVersion.value}`;
+        startBannerCountdown();
       }
       return;
     }
@@ -199,6 +203,7 @@ async function checkForUpdate(silent = false): Promise<void> {
     if (!silent) {
       updState.value = "error";
       updMsg.value = `检查更新失败：${String(e)}`;
+      startBannerCountdown();
     }
   }
 }
@@ -246,8 +251,40 @@ async function installUpdate(): Promise<void> {
 }
 
 function dismissUpdate(): void {
+  cancelBannerCountdown();
   updState.value = "idle";
   updMsg.value = "";
+}
+
+/** "Already latest" / "check failed" is pure FYI — nobody wants it parked
+ * above the task list forever. Show a 5s countdown then close it ourselves.
+ * An available update (or anything the user does meanwhile) cancels it. */
+const LATEST_BANNER_SECONDS = 5;
+let bannerTimer: ReturnType<typeof setInterval> | null = null;
+
+function cancelBannerCountdown(): void {
+  if (bannerTimer !== null) {
+    clearInterval(bannerTimer);
+    bannerTimer = null;
+  }
+  updCountdown.value = 0;
+}
+
+function startBannerCountdown(): void {
+  cancelBannerCountdown();
+  updCountdown.value = LATEST_BANNER_SECONDS;
+  bannerTimer = setInterval(() => {
+    updCountdown.value -= 1;
+    if (updCountdown.value <= 0) {
+      bannerTimer && clearInterval(bannerTimer);
+      bannerTimer = null;
+      // State may have moved on (e.g. user clicked the version button again
+      // mid-countdown and a new banner took over) — only clear if still ours.
+      if ((updState.value === "latest" || updState.value === "error") && updMsg.value) {
+        dismissUpdate();
+      }
+    }
+  }, 1000);
 }
 
 function openAddWith(url: string): void {
@@ -298,6 +335,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  cancelBannerCountdown();
   unlistenDeepLink?.();
   unlistenDeepLink = null;
 });
@@ -350,7 +388,8 @@ onUnmounted(() => {
     </header>
 
     <div v-if="updMsg" class="updbar" :class="`upd-${updState}`">
-      <span class="upd-text">{{ updMsg }}</span>
+      <span class="upd-text">{{ updMsg
+        }}<span v-if="updCountdown > 0" class="upd-count">（{{ updCountdown }} 秒后自动关闭）</span></span>
       <button v-if="updState === 'available'" class="btn primary small" type="button" @click="installUpdate">
         下载并安装
       </button>
@@ -550,6 +589,11 @@ onUnmounted(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.upd-count {
+  color: var(--text-faint);
+  margin-left: 4px;
 }
 
 .upd-available {
