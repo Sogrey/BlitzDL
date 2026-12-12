@@ -311,8 +311,9 @@ fn browser_extension_path(app: AppHandle) -> Option<String> {
 }
 
 /// Fixed extension ID, locked by the manifest "key" field (hash of the
-/// CRX public key).
-const EXTENSION_ID: &str = "nlndbaobjgmcgipafpbeceobokdgbacc";
+/// CRX public key). Rotated in 0.3.2 after the 0.3.1 signing key leaked
+/// into a remote commit — the old ID is dead and must not be reused.
+const EXTENSION_ID: &str = "dpmihmfoalenmdodnpkapinocedodcpl";
 /// Public GUpdate manifest for the force-install policy. Edge/Chrome block
 /// file:// and loopback (127.0.0.1) update URLs. Chrome accepts self-hosted
 /// https sources; Edge on machines NOT joined to an AD domain additionally
@@ -634,6 +635,12 @@ pub fn run() -> Result<()> {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_deep_link::init())
+        // Self-update: checks the latest.json published with each Release,
+        // verifies the minisign signature and hands the download to the OS
+        // installer. Signing is independent of Windows Authenticode — no
+        // OV/EV certificate is needed for updates to work.
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(DesktopState {
             manager,
             pending_link: std::sync::Mutex::new(None),

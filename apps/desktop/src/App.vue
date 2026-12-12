@@ -2,6 +2,9 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getVersion } from "@tauri-apps/api/app";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 import AddTaskPanel from "./components/AddTaskPanel.vue";
 import TaskCard from "./components/TaskCard.vue";
 import { useTasks } from "./composables/useTasks";
@@ -26,6 +29,15 @@ const extCopied = ref(false);
 const extInstalling = ref(false);
 const extRemoving = ref(false);
 const extResult = ref<{ ok: boolean; text: string } | null>(null);
+
+/** Self-update state: the app checks the latest.json published with each
+ * Release, verifies the minisign signature, then hands the installer to
+ * the OS. Works without a Windows Authenticode certificate. */
+const appVersion = ref("");
+const updState = ref<"idle" | "checking" | "latest" | "available" | "downloading" | "error">("idle");
+const updMsg = ref("");
+const updPct = ref(0);
+let pendingUpdate: Update | null = null;
 
 const LIMIT_OPTIONS: { label: string; value: number | null }[] = [
   { label: "不限速", value: null },
@@ -161,6 +173,58 @@ async function guideInstall(): Promise<void> {
 
 let unlistenDeepLink: UnlistenFn | null = null;
 
+async function checkForUpdate(): Promise<void> {
+  if (updState.value === "checking" || updState.value === "downloading") return;
+  updState.value = "checking";
+  updMsg.value = "正在检查更新…";
+  try {
+    const update = await check();
+    if (!update) {
+      updState.value = "latest";
+      updMsg.value = `已是最新版本 v${appVersion.value}`;
+      return;
+    }
+    pendingUpdate = update;
+    updState.value = "available";
+    updMsg.value = `发现新版本 v${update.version}（当前 v${appVersion.value}）`;
+  } catch (e) {
+    updState.value = "error";
+    updMsg.value = `检查更新失败：${String(e)}`;
+  }
+}
+
+async function installUpdate(): Promise<void> {
+  if (!pendingUpdate) return;
+  updState.value = "downloading";
+  updMsg.value = "正在下载更新…";
+  updPct.value = 0;
+  let total = 0;
+  let got = 0;
+  try {
+    await pendingUpdate.downloadAndInstall((ev) => {
+      if (ev.event === "Started") {
+        total = ev.data.contentLength ?? 0;
+      } else if (ev.event === "Progress") {
+        got += ev.data.chunkLength;
+        if (total > 0) updPct.value = Math.min(100, Math.round((got / total) * 100));
+        updMsg.value = `正在下载更新… ${updPct.value}%`;
+      } else if (ev.event === "Finished") {
+        updMsg.value = "下载完成，正在安装…";
+      }
+    });
+    updMsg.value = "安装完成，正在重启…";
+    await relaunch();
+  } catch (e) {
+    updState.value = "error";
+    updMsg.value = `更新失败：${String(e)}`;
+  }
+}
+
+function dismissUpdate(): void {
+  updState.value = "idle";
+  updMsg.value = "";
+}
+
 function openAddWith(url: string): void {
   if (!url) return;
   addQueue.value.push(url);
@@ -176,6 +240,11 @@ function onAddClose(): void {
 
 onMounted(async () => {
   await init();
+  try {
+    appVersion.value = await getVersion();
+  } catch {
+    appVersion.value = "";
+  }
   try {
     defaultDir.value = await invoke<string>("default_download_dir");
   } catch {
@@ -241,11 +310,29 @@ onUnmounted(() => {
         <button class="btn ghost small" type="button" title="在默认下载目录中查找未完成任务" @click="scanForResumables">
           恢复任务
         </button>
+        <button class="btn ghost small ver" type="button" title="检查是否有新版本" @click="checkForUpdate">
+          {{ appVersion ? `v${appVersion}` : "版本" }}
+        </button>
         <button class="btn primary" type="button" @click="showAdd = true">
           ＋ 新建下载
         </button>
       </div>
     </header>
+
+    <div v-if="updMsg" class="updbar" :class="`upd-${updState}`">
+      <span class="upd-text">{{ updMsg }}</span>
+      <button v-if="updState === 'available'" class="btn primary small" type="button" @click="installUpdate">
+        下载并安装
+      </button>
+      <button
+        v-if="updState !== 'checking' && updState !== 'downloading'"
+        class="btn ghost small"
+        type="button"
+        @click="dismissUpdate"
+      >
+        关闭
+      </button>
+    </div>
 
     <main class="content">
       <!-- AddTaskPanel renders as a modal (Teleport) when open.
@@ -396,6 +483,41 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.ver {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+}
+
+.updbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.upd-text {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.upd-available {
+  color: var(--accent);
+}
+
+.upd-latest {
+  color: var(--text-faint);
+}
+
+.upd-error {
+  color: #f87171;
 }
 
 .limit {
