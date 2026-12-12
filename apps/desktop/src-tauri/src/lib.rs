@@ -319,8 +319,13 @@ const EXTENSION_ID: &str = "dpmihmfoalenmdodnpkapinocedodcpl";
 /// https sources; Edge on machines NOT joined to an AD domain additionally
 /// restricts force-installs to Edge Add-ons store items only — there the
 /// guided install (developer mode) is the supported path.
+///
+/// Routed through the ghfast.top mirror: plain raw.githubusercontent.com is
+/// unreliable from mainland China, and a browser that cannot fetch this file
+/// silently never installs the extension. The CRX itself is mirrored too
+/// (see gh-pages/extension/update.xml).
 const CHROME_EXT_UPDATE_URL: &str =
-    "https://raw.githubusercontent.com/Sogrey/BlitzDL/gh-pages/extension/update.xml";
+    "https://ghfast.top/https://raw.githubusercontent.com/Sogrey/BlitzDL/gh-pages/extension/update.xml";
 
 /// Browser policy registry roots (HKLM) for extension force-install.
 /// Edge entry is only written on AD-domain machines (store-only rule).
