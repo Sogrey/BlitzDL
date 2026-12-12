@@ -1,0 +1,96 @@
+name: Debug desktop bundle
+
+# Temporary probe: the 0.3.2 release built fine on Windows but the Linux and
+# macOS "Build desktop app" steps exited 1. Anonymous log access is blocked,
+# so this workflow replays only those two targets and re-emits the tail of
+# the build output as ::error:: annotations (publicly readable).
+# Delete this file once the cause is fixed.
+
+on:
+  push:
+    paths:
+      - ".github/workflows/debug-desktop.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Bundle (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            args: "--bundles deb,appimage"
+          - os: macos-latest
+            args: "--bundles app,dmg"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Use crates.io on CI runners
+        shell: bash
+        run: rm -f .cargo/config.toml
+
+      - name: Install Linux desktop deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Setup Node & pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - name: Install frontend deps
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile
+
+      - name: Build desktop app
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          set -o pipefail
+          pnpm tauri build ${{ matrix.args }} 2>&1 | tee "${RUNNER_TEMP}/build.log"
+
+      - name: Report build artefacts
+        if: success()
+        shell: bash
+        run: |
+          echo "bundle contents:"
+          find target/release/bundle -maxdepth 3 -type f | head -40
+
+      - name: Surface failure tail
+        if: failure()
+        shell: bash
+        run: |
+          LOG="${RUNNER_TEMP}/build.log"
+          if [ ! -f "$LOG" ]; then
+            echo "::error::build.log missing — build failed before it ran"
+            exit 0
+          fi
+          # GitHub caps annotations at 10 per step, so emit only the tail.
+          tail -n 10 "$LOG" | sed -e 's/%/%25/g' -e 's/\r//' | while IFS= read -r line; do
+            echo "::error title=build-tail::$line"
+          done
