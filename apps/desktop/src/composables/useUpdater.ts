@@ -1,0 +1,167 @@
+import { ref, type Ref } from "vue";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { exit, relaunch } from "@tauri-apps/plugin-process";
+
+/** Self-update UX state machine, extracted from App.vue for testability.
+ *
+ * States:
+ *  idle        — nothing showing
+ *  checking    — a check is in flight (banner only for manual clicks)
+ *  latest      — up to date (manual clicks only; auto-closes after 5s)
+ *  available   — an update exists, stays until the user acts
+ *  downloading — download/install in flight
+ *  error       — check or install failed (manual clicks only; auto-closes)
+ *
+ * The startup auto-check is `silent`: no "checking…" flash, and `latest` or
+ * an unreachable endpoint shows NOTHING — the banner only appears when an
+ * update actually exists. Manual clicks always show full feedback.
+ */
+
+/** "Already latest" / "check failed" is pure FYI — nobody wants it parked
+ * above the task list forever. Show a countdown then close it ourselves. */
+const LATEST_BANNER_SECONDS = 5;
+
+/** Delay before handing control to the OS installer / relaunching, so the
+ * "installing…" banner has time to paint. */
+const POST_INSTALL_DELAY_MS = 900;
+
+export function useUpdater(appVersion: Ref<string>) {
+  const updState = ref<
+    "idle" | "checking" | "latest" | "available" | "downloading" | "error"
+  >("idle");
+  const updMsg = ref("");
+  const updCountdown = ref(0);
+  const updPct = ref(0);
+  let pendingUpdate: Update | null = null;
+  let bannerTimer: ReturnType<typeof setInterval> | null = null;
+
+  function cancelBannerCountdown(): void {
+    if (bannerTimer !== null) {
+      clearInterval(bannerTimer);
+      bannerTimer = null;
+    }
+    updCountdown.value = 0;
+  }
+
+  function startBannerCountdown(): void {
+    cancelBannerCountdown();
+    updCountdown.value = LATEST_BANNER_SECONDS;
+    bannerTimer = setInterval(() => {
+      updCountdown.value -= 1;
+      if (updCountdown.value <= 0) {
+        bannerTimer && clearInterval(bannerTimer);
+        bannerTimer = null;
+        // State may have moved on (e.g. user clicked the version button
+        // again mid-countdown and a new banner took over) — only clear if
+        // still ours.
+        if (
+          (updState.value === "latest" || updState.value === "error") &&
+          updMsg.value
+        ) {
+          dismissUpdate();
+        }
+      }
+    }, 1000);
+  }
+
+  function dismissUpdate(): void {
+    cancelBannerCountdown();
+    updState.value = "idle";
+    updMsg.value = "";
+  }
+
+  async function checkForUpdate(silent = false): Promise<void> {
+    if (updState.value === "checking" || updState.value === "downloading")
+      return;
+    // A new check supersedes whatever banner (and countdown) is showing.
+    cancelBannerCountdown();
+    updState.value = "checking";
+    if (!silent) updMsg.value = "正在检查更新…";
+    try {
+      const update = await check();
+      if (!update) {
+        updState.value = "idle";
+        if (!silent) {
+          updState.value = "latest";
+          updMsg.value = `已是最新版本 v${appVersion.value}`;
+          startBannerCountdown();
+        }
+        return;
+      }
+      pendingUpdate = update;
+      updState.value = "available";
+      updMsg.value = `发现新版本 v${update.version}（当前 v${appVersion.value}）`;
+    } catch (e) {
+      updState.value = "idle";
+      if (!silent) {
+        updState.value = "error";
+        updMsg.value = `检查更新失败：${String(e)}`;
+        startBannerCountdown();
+      }
+    }
+  }
+
+  async function installUpdate(): Promise<void> {
+    if (!pendingUpdate) return;
+    updState.value = "downloading";
+    updMsg.value = "正在下载更新…";
+    updPct.value = 0;
+    let total = 0;
+    let got = 0;
+    try {
+      await pendingUpdate.downloadAndInstall((ev) => {
+        if (ev.event === "Started") {
+          total = ev.data.contentLength ?? 0;
+        } else if (ev.event === "Progress") {
+          got += ev.data.chunkLength;
+          if (total > 0)
+            updPct.value = Math.min(100, Math.round((got / total) * 100));
+          updMsg.value = `正在下载更新… ${updPct.value}%`;
+        } else if (ev.event === "Finished") {
+          updMsg.value = "下载完成，正在安装…";
+        }
+      });
+      // Windows: the passive NSIS installer must be able to replace
+      // blitzdl-desktop.exe, so this process has to go. Quitting here
+      // (instead of relaunching) is what stops the "Error opening file for
+      // writing" dialog; the installer starts the app again when done.
+      // macOS/Linux: the updater replaces the bundle and needs a restart.
+      if (isWindows()) {
+        updState.value = "downloading";
+        updMsg.value = "安装中，应用即将退出…";
+        setTimeout(() => {
+          void exit(0);
+        }, POST_INSTALL_DELAY_MS);
+      } else {
+        updMsg.value = "安装完成，正在重启…";
+        setTimeout(() => {
+          void relaunch();
+        }, POST_INSTALL_DELAY_MS);
+      }
+    } catch (e) {
+      updState.value = "error";
+      updMsg.value = `更新失败：${String(e)}`;
+    }
+  }
+
+  /** Release timers (component unmount). */
+  function destroy(): void {
+    cancelBannerCountdown();
+  }
+
+  return {
+    updState,
+    updMsg,
+    updPct,
+    updCountdown,
+    checkForUpdate,
+    installUpdate,
+    dismissUpdate,
+    destroy,
+  };
+}
+
+/** Platform check kept in one place so tests can stub it. */
+export function isWindows(): boolean {
+  return typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
+}

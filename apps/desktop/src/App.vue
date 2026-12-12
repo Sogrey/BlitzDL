@@ -3,11 +3,10 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
-import { check, type Update } from "@tauri-apps/plugin-updater";
-import { exit, relaunch } from "@tauri-apps/plugin-process";
 import AddTaskPanel from "./components/AddTaskPanel.vue";
 import TaskCard from "./components/TaskCard.vue";
 import { useTasks } from "./composables/useTasks";
+import { useUpdater } from "./composables/useUpdater";
 import { fmtBytes } from "./lib/format";
 import { isRunning } from "./types";
 import type { ResumableEntry } from "./types";
@@ -31,14 +30,18 @@ const extRemoving = ref(false);
 const extResult = ref<{ ok: boolean; text: string } | null>(null);
 
 /** Self-update state: the app checks the latest.json published with each
- * Release, verifies the minisign signature, then hands the installer to
- * the OS. Works without a Windows Authenticode certificate. */
+ * Release, verifies the minisign signature, then hands the installer to the
+ * OS. Works without a Windows Authenticode certificate. */
 const appVersion = ref("");
-const updState = ref<"idle" | "checking" | "latest" | "available" | "downloading" | "error">("idle");
-const updMsg = ref("");
-const updCountdown = ref(0);
-const updPct = ref(0);
-let pendingUpdate: Update | null = null;
+const {
+  updState,
+  updMsg,
+  updCountdown,
+  checkForUpdate,
+  installUpdate,
+  dismissUpdate,
+  destroy: destroyUpdater,
+} = useUpdater(appVersion);
 
 const LIMIT_OPTIONS: { label: string; value: number | null }[] = [
   { label: "不限速", value: null },
@@ -174,88 +177,6 @@ async function guideInstall(): Promise<void> {
 
 let unlistenDeepLink: UnlistenFn | null = null;
 
-/** Check for updates. `silent` is used for the startup auto-check: no
- * "checking…" flash, and nothing is shown when already up to date or when
- * the endpoint is unreachable — the banner only appears when an update
- * actually exists. Manual clicks always show full feedback. */
-async function checkForUpdate(silent = false): Promise<void> {
-  if (updState.value === "checking" || updState.value === "downloading") return;
-  // A new check supersedes whatever banner (and countdown) is showing.
-  cancelBannerCountdown();
-  updState.value = "checking";
-  if (!silent) updMsg.value = "正在检查更新…";
-  try {
-    const update = await check();
-    if (!update) {
-      updState.value = "idle";
-      if (!silent) {
-        updState.value = "latest";
-        updMsg.value = `已是最新版本 v${appVersion.value}`;
-        startBannerCountdown();
-      }
-      return;
-    }
-    pendingUpdate = update;
-    updState.value = "available";
-    updMsg.value = `发现新版本 v${update.version}（当前 v${appVersion.value}）`;
-  } catch (e) {
-    updState.value = "idle";
-    if (!silent) {
-      updState.value = "error";
-      updMsg.value = `检查更新失败：${String(e)}`;
-      startBannerCountdown();
-    }
-  }
-}
-
-async function installUpdate(): Promise<void> {
-  if (!pendingUpdate) return;
-  updState.value = "downloading";
-  updMsg.value = "正在下载更新…";
-  updPct.value = 0;
-  let total = 0;
-  let got = 0;
-  try {
-    await pendingUpdate.downloadAndInstall((ev) => {
-      if (ev.event === "Started") {
-        total = ev.data.contentLength ?? 0;
-      } else if (ev.event === "Progress") {
-        got += ev.data.chunkLength;
-        if (total > 0) updPct.value = Math.min(100, Math.round((got / total) * 100));
-        updMsg.value = `正在下载更新… ${updPct.value}%`;
-      } else if (ev.event === "Finished") {
-        updMsg.value = "下载完成，正在安装…";
-      }
-    });
-    // Windows: the passive NSIS installer must be able to replace
-    // blitzdl-desktop.exe, so this process has to go. Quitting here (instead
-    // of relaunching) is what stops the "Error opening file for writing"
-    // dialog; the installer starts the app again when it finishes.
-    // macOS/Linux: the updater replaces the bundle and needs a restart.
-    if (navigator.userAgent.includes("Windows")) {
-      updState.value = "downloading";
-      updMsg.value = "安装中，应用即将退出…";
-      setTimeout(() => {
-        void exit(0);
-      }, 900);
-    } else {
-      updMsg.value = "安装完成，正在重启…";
-      setTimeout(() => {
-        void relaunch();
-      }, 900);
-    }
-  } catch (e) {
-    updState.value = "error";
-    updMsg.value = `更新失败：${String(e)}`;
-  }
-}
-
-function dismissUpdate(): void {
-  cancelBannerCountdown();
-  updState.value = "idle";
-  updMsg.value = "";
-}
-
 /** Open the OS log folder (`app_log_dir`) in Explorer/Finder. */
 async function openLogsDir(): Promise<void> {
   try {
@@ -263,37 +184,6 @@ async function openLogsDir(): Promise<void> {
   } catch (e) {
     console.error("open logs dir failed:", e);
   }
-}
-
-/** "Already latest" / "check failed" is pure FYI — nobody wants it parked
- * above the task list forever. Show a 5s countdown then close it ourselves.
- * An available update (or anything the user does meanwhile) cancels it. */
-const LATEST_BANNER_SECONDS = 5;
-let bannerTimer: ReturnType<typeof setInterval> | null = null;
-
-function cancelBannerCountdown(): void {
-  if (bannerTimer !== null) {
-    clearInterval(bannerTimer);
-    bannerTimer = null;
-  }
-  updCountdown.value = 0;
-}
-
-function startBannerCountdown(): void {
-  cancelBannerCountdown();
-  updCountdown.value = LATEST_BANNER_SECONDS;
-  bannerTimer = setInterval(() => {
-    updCountdown.value -= 1;
-    if (updCountdown.value <= 0) {
-      bannerTimer && clearInterval(bannerTimer);
-      bannerTimer = null;
-      // State may have moved on (e.g. user clicked the version button again
-      // mid-countdown and a new banner took over) — only clear if still ours.
-      if ((updState.value === "latest" || updState.value === "error") && updMsg.value) {
-        dismissUpdate();
-      }
-    }
-  }, 1000);
 }
 
 function openAddWith(url: string): void {
@@ -344,7 +234,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-  cancelBannerCountdown();
+  destroyUpdater();
   unlistenDeepLink?.();
   unlistenDeepLink = null;
 });
