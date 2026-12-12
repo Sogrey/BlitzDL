@@ -222,7 +222,10 @@ jobs:
       - name: Flatten assets
         run: |
           mkdir -p release
-          find artifacts -type f \( -name "*.zip" -o -name "*.tar.gz" -o -name "*.exe" -o -name "*.deb" -o -name "*.AppImage" -o -name "*.dmg" \) \
+          # *.sig belongs here too: the updater manifest below is built from
+          # those signatures, and without them the release ships no
+          # latest.json at all.
+          find artifacts -type f \( -name "*.zip" -o -name "*.tar.gz" -o -name "*.exe" -o -name "*.deb" -o -name "*.AppImage" -o -name "*.dmg" -o -name "*.sig" \) \
             -exec mv {} release/ \;
           ls -la release
           # Guard: publishing an empty release is always a mistake.
@@ -238,9 +241,9 @@ jobs:
           cat SHA256SUMS.txt
 
       # Merge each platform's *.sig into the updater manifest the app polls.
-      # Non-fatal: a missing secret must not block the release itself.
+      # A failure here leaves the release published but without latest.json,
+      # so it is surfaced as a warning instead of being swallowed.
       - name: Generate updater manifest
-        continue-on-error: true
         run: python3 .github/scripts/gen-latest-json.py release
 
       - name: Create GitHub Release
