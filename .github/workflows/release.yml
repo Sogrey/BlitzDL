@@ -118,6 +118,12 @@ jobs:
     name: Desktop (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     continue-on-error: true
+    # Updater artefacts: Tauri signs every update bundle with the minisign
+    # key below. This is NOT Windows Authenticode — an OV/EV certificate is
+    # only needed to silence the SmartScreen warning on first install.
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     strategy:
       fail-fast: false
       matrix:
@@ -129,7 +135,7 @@ jobs:
             args: "--bundles deb,appimage"
             artifact: "apps/desktop/src-tauri/target/release/bundle/deb/*.deb,apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage"
           - os: macos-latest
-            args: "--bundles dmg"
+            args: "--bundles app,dmg"
             artifact: "apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg"
     steps:
       - uses: actions/checkout@v4
@@ -177,9 +183,14 @@ jobs:
         run: |
           mkdir -p dist-desktop
           # Workspace builds put bundles under <repo>/target/release/bundle.
-          # Only collect OUR bundles: tauri leaves linuxdeploy tooling
-          # AppImages next to the real bundle — they must not ship.
-          find target/release/bundle -type f -name "BlitzDL*" \
+          # Only collect OUR installers plus the updater artefacts (.sig);
+          # -maxdepth 3 keeps files inside BlitzDL.app/ out of the release,
+          # and linuxdeploy tooling AppImages must never ship.
+          find target/release/bundle -maxdepth 3 -type f \
+            \( -name "BlitzDL*.exe" -o -name "BlitzDL*.exe.sig" \
+               -o -name "BlitzDL*.AppImage" -o -name "BlitzDL*.AppImage.sig" \
+               -o -name "BlitzDL*.dmg" -o -name "BlitzDL*.app.tar.gz" \
+               -o -name "BlitzDL*.app.tar.gz.sig" -o -name "*.deb" \) \
             -exec cp {} dist-desktop/ \;
           ls -la dist-desktop
 
@@ -225,6 +236,12 @@ jobs:
         run: |
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      # Merge each platform's *.sig into the updater manifest the app polls.
+      # Non-fatal: a missing secret must not block the release itself.
+      - name: Generate updater manifest
+        continue-on-error: true
+        run: python3 .github/scripts/gen-latest-json.py release
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
