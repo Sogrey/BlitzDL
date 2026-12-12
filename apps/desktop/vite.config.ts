@@ -16,4 +16,9 @@ export default defineConfig({
     target: "es2021",
     minify: "esbuild",
   },
+  // `vitest` picks this config up automatically.
+  test: {
+    environment: "happy-dom",
+    include: ["src/**/*.{test,spec}.ts"],
+  },
 });
