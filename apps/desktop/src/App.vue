@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
-import { relaunch } from "@tauri-apps/plugin-process";
+import { exit, relaunch } from "@tauri-apps/plugin-process";
 import AddTaskPanel from "./components/AddTaskPanel.vue";
 import TaskCard from "./components/TaskCard.vue";
 import { useTasks } from "./composables/useTasks";
@@ -212,8 +212,23 @@ async function installUpdate(): Promise<void> {
         updMsg.value = "下载完成，正在安装…";
       }
     });
-    updMsg.value = "安装完成，正在重启…";
-    await relaunch();
+    // Windows: the passive NSIS installer must be able to replace
+    // blitzdl-desktop.exe, so this process has to go. Quitting here (instead
+    // of relaunching) is what stops the "Error opening file for writing"
+    // dialog; the installer starts the app again when it finishes.
+    // macOS/Linux: the updater replaces the bundle and needs a restart.
+    if (navigator.userAgent.includes("Windows")) {
+      updState.value = "downloading";
+      updMsg.value = "安装中，应用即将退出…";
+      setTimeout(() => {
+        void exit(0);
+      }, 900);
+    } else {
+      updMsg.value = "安装完成，正在重启…";
+      setTimeout(() => {
+        void relaunch();
+      }, 900);
+    }
   } catch (e) {
     updState.value = "error";
     updMsg.value = `更新失败：${String(e)}`;

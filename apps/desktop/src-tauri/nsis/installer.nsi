@@ -410,6 +410,22 @@ Section Install
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
 
+  ; A passive or /UPDATE install replaces the binary with no UI, and the
+  ; previous version may still hold ${MAINBINARYNAME}.exe open for a moment
+  ; after the updater terminates it. `File` then fails with
+  ; "Error opening file for writing". Wait for the handle to be released and
+  ; force-kill any survivor before touching the file.
+  ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    Sleep 1200
+    Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+      ExecWait '"$SYSDIR\taskkill.exe" /F /IM "${MAINBINARYNAME}.exe"' $R9
+      Sleep 800
+      Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${EndIf}
+  ${EndIf}
+
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
   ; Copy main executable
