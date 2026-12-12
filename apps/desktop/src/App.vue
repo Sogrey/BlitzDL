@@ -256,6 +256,15 @@ function dismissUpdate(): void {
   updMsg.value = "";
 }
 
+/** Open the OS log folder (`app_log_dir`) in Explorer/Finder. */
+async function openLogsDir(): Promise<void> {
+  try {
+    await invoke("open_logs_dir");
+  } catch (e) {
+    console.error("open logs dir failed:", e);
+  }
+}
+
 /** "Already latest" / "check failed" is pure FYI — nobody wants it parked
  * above the task list forever. Show a 5s countdown then close it ourselves.
  * An available update (or anything the user does meanwhile) cancels it. */
@@ -504,6 +513,19 @@ onUnmounted(() => {
       <span>下载中 {{ runningCount }}</span>
       <span>已完成 {{ doneCount }}</span>
       <span class="grow" />
+      <button class="logs-btn" type="button" title="打开日志目录" @click="openLogsDir">
+        <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
+          <path
+            d="M6 2h8l4 4v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm8 0v4h4M8 12h8M8 16h5"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <span>日志</span>
+      </button>
       <span class="dim">默认保存：{{ defaultDir || "…" }}</span>
     </footer>
   </div>
@@ -796,6 +818,27 @@ onUnmounted(() => {
   font-variant-numeric: tabular-nums;
   -webkit-user-select: none;
   user-select: none;
+}
+
+/* Discreet "open logs" entry: icon + label, inherits the dim footer look. */
+.logs-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: -8px;
+  padding: 1px 5px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.logs-btn:hover {
+  color: var(--text-dim);
+  background: var(--border);
 }
 
 .grow {

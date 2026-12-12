@@ -10,9 +10,10 @@ use std::sync::Arc;
 
 use blitzdl_core::checksum::ChecksumSpec;
 use blitzdl_core::engine::DownloadOptions;
-use blitzdl_core::manager::{DownloadManager, ManagerEvent, TaskInfo};
+use blitzdl_core::manager::{DownloadManager, ManagerEvent, TaskInfo, TaskStatus};
 use blitzdl_core::{util, Result};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 
 mod store;
 use store::TaskStore;
@@ -22,6 +23,17 @@ struct DesktopState {
     /// A "blitzdl://add?url=…" link that launched the app cold, parked for
     /// the frontend to pick up once its listeners are ready.
     pending_link: std::sync::Mutex<Option<String>>,
+}
+
+/// Log URLs with the query string stripped: target links often carry
+/// signed tokens (`X-Amz-Signature`, `auth`…, presigned CDN URLs) that must
+/// not land in a persistent log file.
+fn redact_url(raw: &str) -> String {
+    let cleaned = raw.replace('\n', "").replace('\r', "");
+    match cleaned.split_once('?') {
+        Some((base, _)) if base.contains("/") => format!("{base}?…"),
+        _ => cleaned,
+    }
 }
 
 /// Extract the download URL from `blitzdl://add?url=<encoded>` arguments.
@@ -170,6 +182,16 @@ async fn add_task(
     // restart can rebuild the task with the same headers/proxy/checksum.
     let opts_for_store = opts.clone();
     let id = state.manager.add_task(opts);
+    log::info!(
+        "新建任务 #{id}：{} → {}（{} 线程）",
+        redact_url(&args.url.trim()),
+        state
+            .manager
+            .task_info(id)
+            .map(|i| i.filename.clone())
+            .unwrap_or_default(),
+        args.threads.unwrap_or_default()
+    );
     if let Some(info) = state.manager.task_info(id) {
         store.upsert(info, Some(&opts_for_store));
     }
@@ -610,6 +632,25 @@ fn open_extensions_page() -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Open the app's log directory in the OS file manager (creates it if
+/// empty — e.g. the very first run before anything was logged).
+#[tauri::command]
+fn open_logs_dir(app: AppHandle) -> std::result::Result<(), String> {
+    let dir = app.path().app_log_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建日志目录 {}: {e}", dir.display()))?;
+    #[cfg(target_os = "windows")]
+    let prog = "explorer";
+    #[cfg(target_os = "macos")]
+    let prog = "open";
+    #[cfg(target_os = "linux")]
+    let prog = "xdg-open";
+    std::process::Command::new(prog)
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| format!("无法打开 {}: {e}", dir.display()))?;
+    Ok(())
+}
+
 /// Reveal a folder in the OS file manager.
 #[tauri::command]
 fn open_in_file_manager(path: String) -> std::result::Result<(), String> {
@@ -652,6 +693,7 @@ pub fn run() -> Result<()> {
         // `blitzdl://` launch while the app is already running lands here.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(url) = parse_deep_link_url(argv.into_iter()) {
+                log::info!("深度链接唤起: {}", redact_url(&url));
                 emit_deep_link(app, url);
             } else if let Some(win) = app.get_webview_window("main") {
                 let _ = win.show();
@@ -666,6 +708,30 @@ pub fn run() -> Result<()> {
         // OV/EV certificate is needed for updates to work.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        // Rolling log file under the OS log dir (`app_log_dir`/blitzdl.log),
+        // single kept file capped at 512KB (restarted as .old). Stdout stays
+        // for `pnpm tauri dev` visibility. Only key events are logged — task
+        // progress stays out (it lives in tasks.json + the UI).
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .targets([
+                    Target::new(TargetKind::Stdout),
+                    Target::new(TargetKind::LogDir {
+                        file_name: Some("blitzdl".into()),
+                    }),
+                ])
+                .level(if cfg!(debug_assertions) {
+                    log::LevelFilter::Debug
+                } else {
+                    log::LevelFilter::Info
+                })
+                .max_file_size(512_000)
+                .rotation_strategy(RotationStrategy::KeepOne)
+                // Users read these logs when reporting issues — local time
+                // beats a UTC offset math exercise.
+                .timezone_strategy(TimezoneStrategy::UseLocal)
+                .build(),
+        )
         .manage(DesktopState {
             manager,
             pending_link: std::sync::Mutex::new(None),
@@ -683,8 +749,14 @@ pub fn run() -> Result<()> {
                 std::fs::create_dir_all(&dir)?;
                 Arc::new(TaskStore::load(dir.join("tasks.json")))
             };
+            log::info!(
+                "BlitzDL v{} 启动，任务快照：{}",
+                env!("CARGO_PKG_VERSION"),
+                store.path().display()
+            );
             {
                 let restored = store.records();
+                log::info!("从快照恢复 {} 个任务（恢复后保持已暂停）", restored.len());
                 let manager = app.state::<DesktopState>().manager.clone();
                 // `restore_task` spawns its placeholder handle, which needs a
                 // Tokio context — `setup` runs on the main thread.
@@ -695,7 +767,6 @@ pub fn run() -> Result<()> {
                 });
             }
             store.clone().spawn_flusher();
-            eprintln!("[blitzdl] task store: {}", store.path().display());
             app.manage(store);
 
             // Dev builds can't rely on the installer having registered the
@@ -711,6 +782,7 @@ pub fn run() -> Result<()> {
             // loaded yet, so park the URL for `take_deep_link` instead of
             // emitting into the void.
             if let Some(url) = parse_deep_link_url(std::env::args()) {
+                log::info!("深度链接冷启动: {}", redact_url(&url));
                 let state = app.state::<DesktopState>();
                 *state.pending_link.lock().unwrap() = Some(url);
             }
@@ -726,9 +798,37 @@ pub fn run() -> Result<()> {
                             if let Some(store) = app.try_state::<Arc<TaskStore>>() {
                                 store.upsert(info.clone(), None);
                             }
+                            // Log state transitions only — a log line per
+                            // progress tick would bury the useful events.
+                            match info.status {
+                                TaskStatus::Completed => log::info!(
+                                    "任务完成 #{} {} ({})",
+                                    info.id,
+                                    info.filename,
+                                    util::fmt_bytes(info.downloaded)
+                                ),
+                                TaskStatus::Failed => log::error!(
+                                    "任务失败 #{} {}：{}",
+                                    info.id,
+                                    info.filename,
+                                    info.error.as_deref().unwrap_or("未知错误")
+                                ),
+                                TaskStatus::Paused => log::info!(
+                                    "任务暂停 #{} {} ({}/{})",
+                                    info.id,
+                                    info.filename,
+                                    util::fmt_bytes(info.downloaded),
+                                    util::fmt_bytes(info.total.max(info.downloaded))
+                                ),
+                                _ => {}
+                            }
                             let _ = app.emit("task-updated", info);
                         }
                         Ok(ManagerEvent::TaskRemoved { id, deleted_files }) => {
+                            log::info!(
+                                "任务移除 #{id}（{}）",
+                                if deleted_files { "同时删除文件" } else { "保留文件" }
+                            );
                             if let Some(store) = app.try_state::<Arc<TaskStore>>() {
                                 store.remove(id);
                             }
@@ -762,6 +862,7 @@ pub fn run() -> Result<()> {
         scan_resumables,
         take_deep_link,
         browser_extension_path,
+        open_logs_dir,
         install_browser_extension_admin,
         remove_browser_extension_admin,
         open_extensions_page,
@@ -781,6 +882,7 @@ pub fn run() -> Result<()> {
         scan_resumables,
         take_deep_link,
         browser_extension_path,
+        open_logs_dir,
         open_extensions_page,
         open_in_file_manager,
     ]);
@@ -794,9 +896,10 @@ pub fn run() -> Result<()> {
         if matches!(event, tauri::RunEvent::Exit) {
             if let Some(store) = handle.try_state::<Arc<TaskStore>>() {
                 if let Err(e) = store.flush() {
-                    eprintln!("[blitzdl] final task-store flush failed: {e}");
+                    log::error!("退出时任务快照落盘失败: {e}");
                 }
             }
+            log::info!("BlitzDL 退出");
         }
     });
     Ok(())
