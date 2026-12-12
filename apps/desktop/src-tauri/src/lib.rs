@@ -719,6 +719,9 @@ pub fn run() -> Result<()> {
         .plugin({
             let mut builder = tauri_plugin_log::Builder::new()
                 .targets([Target::new(TargetKind::Stdout)])
+                // Line timestamps in local time (the daily file name from
+                // `dailylog` is local too — keep both consistent).
+                .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseLocal)
                 .level(if cfg!(debug_assertions) {
                     log::LevelFilter::Debug
                 } else {
