@@ -38,6 +38,7 @@ runtime, no telemetry.
 - ✅ ⚡ BitComet/Thunder style segment view (CLI `-S`, desktop task card)
 - ✅ Deep-link hand-off: browser clicks can wake the app with a pre-filled task (`blitzdl://add?url=…`, registered by the installer)
 - ✅ Browser extension (Chrome / Edge MV3): intercepts download links and hands them to BlitzDL
+- ✅ Task list survives restarts: unfinished tasks come back as paused, with their headers, proxy and checksum intact
 - ✅ Built-in self-update: verifies a minisign-signed update package (no OV/EV code-signing certificate required)
 - ✅ Pure Rust, cross-platform (Linux / macOS / Windows), free & MIT licensed
 
@@ -248,7 +249,7 @@ when one exists a **Download and install** button appears below.
 - [x] In-app self-update (minisign-verified, no OV/EV certificate needed)
 - [ ] Publish the extension to Edge Add-ons (unlocks full one-click install for Edge)
 - [ ] Live stream recording (HLS without `ENDLIST`)
-- [ ] Task list persistence across desktop restarts
+- [x] Task list persistence across desktop restarts (atomic snapshot, newest 200 kept, flushed on exit)
 - [ ] Torrent / Metalink (via external helpers)
 
 ## Releasing
