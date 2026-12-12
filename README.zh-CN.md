@@ -215,7 +215,7 @@ AES-128 解密与 fMP4 init 分片），暂存到兼作断点状态的 `<输出>
 下期任务：
 
 - [x] 日志接入：`tauri-plugin-log` 按日分文件（`blitzdl-YYYY-MM-DD.log`，OS 日志目录，仅关键事件，保留最近 14 天），状态栏「日志」按钮打开目录；CLI 侧已有日志
-- [ ] 前端单元测试（Vitest；任务卡片、新建任务面板、更新提示条等 Vue 交互逻辑目前零测试）
+- [x] 前端单元测试（Vitest，61 例：format/types 工具函数、useTasks 事件 store、useUpdater 状态机、任务卡片与新建面板交互；已接入 CI）
 - [ ] 界面国际化 i18n（目前文案硬编码中文）
 
 ## 自动更新
