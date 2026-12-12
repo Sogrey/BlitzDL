@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "BlitzDL 接管下载",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "把浏览器下载交给 BlitzDL 多线程下载器：拦截下载、唤起桌面端并预填任务。",
   "minimum_chrome_version": "116",
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlX1bQCkw/e2hDvgxuhQhuaPowQDFDiKcA604FS27OXv3OzO+1KuMH30/zce4GaBPYR4EwU5WpYk/kFbsVnzVAoRxluF+/cA8IfEEeZJIhuO2lcWQipm5r4lkTVjZ/pYWJP+M5uVOX1bolqYCLgZ6O58Povlhxij655MXbMTbsxdcoSM6ToUyxCUxoxQS6eoiuy7GmnWx433vFO36/Dd1In0uqSmj6MGSfLRuvEFT57OIlsf+aEPI1QzD8hrhZ9Kz8RRhyot8UoV6+m0dUH2Ua/p+UcMrUdBKBV0BV8moR+ZWV/Coj8cxZ5dyO8AjmkeZoIZXkvDjw0limCZnLkdmZQIDAQAB",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqpPsF6kiDzm3QS45MfpE4s72VM1jytr5oJvEDFZ4aoIppNVQL9hI8TyScyw+fumvnkkGfz6aZoK/PT7qxGNqx4p+j0yyYNVTlqeRB+HPMBs8QyFeJWVZedGf0lNidL1yAiNTXDQNy3YezQBd4/JQx9mxCZrfsqA5meM17ryKKmlK9kob6KH7mYUjl0RiLL3XNPMXIXaKEo+eegy1s/n4Uk5oSsG7CmRDRLMr+49CYoYdlq4IDpF6TFbhflV/2bB5K1lBG5sXXKObDcgVwIJOLK0Mcq/p190c6qheu/+8baXcHXAkyCo1ZhXyH1SwNnMdVTjx2iIKDSvwD/1p0IVISQIDAQAB",
   "permissions": [
     "downloads",
     "storage"
