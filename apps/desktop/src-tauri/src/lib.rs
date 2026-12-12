@@ -13,8 +13,9 @@ use blitzdl_core::engine::DownloadOptions;
 use blitzdl_core::manager::{DownloadManager, ManagerEvent, TaskInfo, TaskStatus};
 use blitzdl_core::{util, Result};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
+use tauri_plugin_log::{Target, TargetKind};
 
+mod dailylog;
 mod store;
 use store::TaskStore;
 
@@ -708,30 +709,39 @@ pub fn run() -> Result<()> {
         // OV/EV certificate is needed for updates to work.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        // Rolling log file under the OS log dir (`app_log_dir`/blitzdl.log),
-        // single kept file capped at 512KB (restarted as .old). Stdout stays
-        // for `pnpm tauri dev` visibility. Only key events are logged — task
-        // progress stays out (it lives in tasks.json + the UI).
-        .plugin(
-            tauri_plugin_log::Builder::new()
-                .targets([
-                    Target::new(TargetKind::Stdout),
-                    Target::new(TargetKind::LogDir {
-                        file_name: Some("blitzdl".into()),
-                    }),
-                ])
+        // Daily log files (`app_log_dir`/blitzdl-YYYY-MM-DD.log) via a
+        // custom `DateBased` fern target — one file per day, newest 14 kept,
+        // instead of the stock single size-rotated file. Stdout stays for
+        // `pnpm tauri dev` visibility. Only key events are logged — task
+        // progress stays out (it lives in tasks.json + the UI). When the
+        // log dir cannot be resolved we fall back to the stock LogDir
+        // target rather than losing file logging entirely.
+        .plugin({
+            let mut builder = tauri_plugin_log::Builder::new()
+                .targets([Target::new(TargetKind::Stdout)])
                 .level(if cfg!(debug_assertions) {
                     log::LevelFilter::Debug
                 } else {
                     log::LevelFilter::Info
-                })
-                .max_file_size(512_000)
-                .rotation_strategy(RotationStrategy::KeepOne)
-                // Users read these logs when reporting issues — local time
-                // beats a UTC offset math exercise.
-                .timezone_strategy(TimezoneStrategy::UseLocal)
-                .build(),
-        )
+                });
+            match dailylog::daily_dispatch() {
+                Some(dispatch) => {
+                    builder = builder.targets([
+                        Target::new(TargetKind::Stdout),
+                        Target::new(TargetKind::Dispatch(dispatch)),
+                    ]);
+                }
+                None => {
+                    builder = builder.targets([
+                        Target::new(TargetKind::Stdout),
+                        Target::new(TargetKind::LogDir {
+                            file_name: Some("blitzdl".into()),
+                        }),
+                    ]);
+                }
+            }
+            builder.build()
+        })
         .manage(DesktopState {
             manager,
             pending_link: std::sync::Mutex::new(None),
