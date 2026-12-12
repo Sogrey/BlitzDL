@@ -299,6 +299,9 @@ onUnmounted(() => {
           />
         </svg>
         <span class="title">BlitzDL</span>
+        <button class="ver-link" type="button" title="点击检查更新" @click="checkForUpdate">
+          {{ appVersion ? `v${appVersion}` : "版本" }}
+        </button>
         <span class="tagline">多线程下载器</span>
       </div>
 
@@ -324,9 +327,6 @@ onUnmounted(() => {
         </button>
         <button class="btn ghost small" type="button" title="在默认下载目录中查找未完成任务" @click="scanForResumables">
           恢复任务
-        </button>
-        <button class="btn ghost small ver" type="button" title="检查是否有新版本" @click="checkForUpdate">
-          {{ appVersion ? `v${appVersion}` : "版本" }}
         </button>
         <button class="btn primary" type="button" @click="showAdd = true">
           ＋ 新建下载
@@ -494,15 +494,29 @@ onUnmounted(() => {
   font-size: 12px;
 }
 
+/* Version lives next to the product name; clicking it checks for updates. */
+.ver-link {
+  background: none;
+  border: none;
+  padding: 1px 3px;
+  margin: 0 -6px 0 -4px;
+  border-radius: 4px;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ver-link:hover {
+  color: var(--text-dim);
+  text-decoration: underline;
+}
+
 .top-right {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-.ver {
-  font-variant-numeric: tabular-nums;
-  color: var(--text-faint);
 }
 
 .updbar {
