@@ -259,7 +259,7 @@ the banner when an update actually exists (never when up to date or offline).
 
 Next up:
 
-- [ ] Structured logging via `tauri-plugin-log` (rolling log files + "open log folder" entry; CLI already logs)
+- [x] Structured logging via `tauri-plugin-log` (rolling log file in the OS log dir, key events only, 512KB rotation; "logs" entry in the status bar opens the folder; CLI already logs)
 - [ ] Frontend unit tests (Vitest; the Vue layer — task card, add-task panel, updater banner — is currently untested)
 - [ ] UI internationalization (i18n; strings are currently hardcoded Chinese)
 
