@@ -1,0 +1,151 @@
+# BlitzDL 开发状态交接（DEV-STATUS）
+
+> 最后更新：2026-12-13 · 当前版本 **v0.3.11**（latest）· main 分支已同步
+> 用途：新对话 / 新协作者快速接入。**改完重要节点请更新本文件**（顶部日期 + 版本 + 状态表）。
+
+## 一分钟速览
+
+| 项 | 值 |
+| --- | --- |
+| 项目 | BlitzDL：免费开源多线程下载器（对标 IDM/迅雷极简版），MIT |
+| 技术栈 | Rust（core/CLI）+ Tauri 2 + Vue3/TS/Vite + MV3 浏览器扩展 |
+| 仓库 | `F:\github\sogrey\blitzdl`，远端 `git@github.com:Sogrey/BlitzDL.git`（SSH 推送，gh CLI 不可用，CI 用 REST API 轮询） |
+| 当前版本 | **v0.3.11**（tag 已推，Release 16 资产，latest.json 三平台签名） |
+| 测试水位 | **Rust 61 例 + 前端 61 例全绿**；CI 4 个 job（Test×3 平台 + Frontend） |
+| 已装体验证 | 本机 `F:\AI\BlitzDL` 为 0.3.11；0.3.10→0.3.11 OTA 更新 72s 完成 |
+| 下期任务 | **界面 i18n**（下期任务只剩这最后一项） |
+
+## 仓库地图
+
+```
+crates/blitzdl-core      下载引擎/manager/校验/HLS/yt-dlp（37+9+9 测试）
+crates/blitzdl-cli       CLI（clap + indicatif）
+apps/desktop             Vue 前端（src）+ Tauri 壳（src-tauri）
+  src/App.vue            主界面（733 行）；更新提示条 UI
+  src/components/        AddTaskPanel / TaskCard（各有 *.test.ts）
+  src/composables/       useTasks（IPC 事件 store）/ useUpdater（更新状态机 + 测试）
+  src/lib/format.ts      fmtBytes/fmtEta/percent/statusText（+ 测试）
+  src/types.ts           与 Rust TaskInfo 镜像的类型与判定函数（+ 测试）
+  src-tauri/src/lib.rs   全部 command + 事件循环 + 插件装配（~900 行，核心文件）
+  src-tauri/src/store.rs 任务快照（tasks.json 原子写/节流/200 条上限）
+  src-tauri/src/dailylog.rs 按日日志文件（fern DateBased 自定义 target）
+  src-tauri/nsis/        installer.nsi（passive 更新防文件占用已加固）
+apps/extension           MV3 扩展（manifest.json 的 key 锁定扩展 ID）
+.github/workflows/       ci.yml（Rust×3 + Frontend）、release.yml（tag 触发）
+```
+
+## 发版 SOP（用户已授权的固定流程，照做即可）
+
+版本号必须同步 **4 处**：`Cargo.toml`(workspace.package) / `apps/desktop/package.json` /
+`apps/desktop/src-tauri/tauri.conf.json` / `apps/extension/manifest.json`，然后 `cargo check` 刷新 `Cargo.lock`。
+
+```powershell
+# 0) 提交功能改动后升版
+git commit -m "chore(release): 版本升级至 X.Y.Z"
+# 1) 重打 CRX3（输出 apps/desktop/src-tauri/crx/，已 gitignore）
+$env:BLITZDL_CRX_KEY_PATH="C:\Users\Administrator\.blitzdl\blitzdl-extension-private.pem"
+node apps\desktop\scripts\pack-crx.mjs
+node .temp\verify-crx.mjs   # 可选：校验扩展 ID 一致
+# 2) 同步 gh-pages（扩展在线更新源：crx + update.xml version）
+#    git clone -b gh-pages（SSH）到 .temp\gh-pages → 替换 extension\blitzdl-extension.crx
+#    → update.xml 改 version="X.Y.Z" → commit+push → 删临时目录
+# 3) 打 tag 推送（触发 Release workflow）
+git tag vX.Y.Z; git push origin main vX.Y.Z
+# 4) 轮询 CI（约 9~16 分钟）：
+#    Invoke-RestMethod "https://api.github.com/repos/Sogrey/BlitzDL/actions/workflows/release.yml/runs?per_page=1"
+# 5) 验证：Release 资产 = 16 个；latest.json version 正确（走 ghfast.top 镜像可取）
+# 6) 真机 OTA：启动 F:\AI\BlitzDL\blitzdl-desktop.exe → 点版本号 →（更新条）下载并安装
+#    → 应用自动退出 → NSIS 静默安装 → 自动拉起。UIA 可自动点击：
+#    AutomationElement.FromHandle(MainWindowHandle) → Name="vX.Y.Z" / "下载并安装" → Invoke()
+```
+
+**前置条件（已就绪，勿重复创建）**：GitHub Secrets `TAURI_SIGNING_PRIVATE_KEY`、
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`、`BLITZDL_CRX_KEY` 已由用户配置。
+
+## 凭据与本机环境（只记路径，勿把私钥内容写进任何文件/日志）
+
+| 名称 | 位置 |
+| --- | --- |
+| 扩展签名私钥 | `C:\Users\Administrator\.blitzdl\blitzdl-extension-private.pem`（旧泄漏版 `…LEAKED.pem` 仅留证，勿用） |
+| 扩展 ID | `dpmihmfoalenmdodnpkapinocedodcpl`（manifest `key` 锁定，换钥即换 ID） |
+| 更新签名私钥/公钥 | `C:\Users\Administrator\.tauri\blitzdl-updater.key` / `.key.pub`（公钥已在 tauri.conf.json updater.pubkey） |
+| 更新私钥密码 | `C:\Users\Administrator\.blitzdl\blitzdl-updater-password.txt` |
+| 安装目录 | `F:\AI\BlitzDL`（含随包 crx 与解压扩展目录） |
+| 任务快照 | `%APPDATA%\top.sogrey.blitzdl\tasks.json` |
+| 日志 | `%LOCALAPPDATA%\top.sogrey.blitzdl\logs\blitzdl-YYYY-MM-DD.log`（保留 14 天） |
+| Rust 环境 | CARGO_HOME=`D:\Programs\rust\cargo`，CARGO_TARGET_DIR=`D:\Programs\rust\target`，走 rsproxy 镜像 |
+| ffmpeg | `D:\Programs\ffmpeg\bin`（HLS 合并用） |
+| .temp/ | 一次性脚本与截图（已 gitignore，可随时清理） |
+
+## 常用验证命令
+
+```powershell
+cargo check --workspace                      # Rust 编译
+cargo test --workspace                       # Rust 61 例
+cd apps\desktop
+pnpm exec vue-tsc --noEmit                   # 前端类型
+pnpm test                                    # 前端 61 例（Vitest）
+pnpm build                                   # 构建（含类型检查）
+pnpm tauri dev                               # 本地起桌面端（单实例：先关已装版本）
+pnpm tauri build --bundles nsis              # 本地产安装包（需签名 env，见发版 SOP）
+```
+
+## 已实现功能（一句话版，细节见 README 中英双份）
+
+多线程分块下载 / 断点续传（If-Range）/ 段进度条（BitComet 风格）/ 限速（任务+全局）/
+MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视频页解析（内置 yt-dlp）/
+深链 `blitzdl://add?url=` / Chrome·Edge 扩展接管下载 / 扩展双安装路径（管理员策略 + 引导式）/
+应用内自动更新（minisign，无证书可更）/ 启动静默自检 + 5s 倒计时关闭提示条 / 任务列表跨重启持久化 /
+按日日志 + 状态栏打开日志目录 / 前端单测 + CI。
+
+## 设计决策要点（避免新对话走回头路）
+
+- **扩展分发**：Chrome 走 HKLM 策略强制安装（管理员一键）；Edge 非域机器官方**只允许商店**，
+  所以 Edge 用「引导式安装（加载解压扩展）」；Edge 上架商店列为待办（需开发者账号，用户已定"后续再说"）。
+- **自动更新签名用 minisign 密钥**（tauri-plugin-updater），与 Windows Authenticode 无关；
+  Authenticode 只影响**首次安装**的 SmartScreen 提示，待办。
+- **passive NSIS 更新**必须：前端安装前 `exit(0)`（不是 relaunch）+ 安装器等待/强杀旧进程再写 exe；
+  更新完成后由安装器 `/R` 拉起。已全链路验证。
+- **任务持久化语义**：重启后未完成任务一律归一化为「已暂停」，用户手动继续；最多保留 200 条。
+- **日志**：release=Info 级、dev=Debug；只记关键事件（启动/退出/恢复/任务终态/深链），进度不记；
+  URL 记录前剥掉查询串（防签名 token 泄漏）；按日分文件（fern `date-based` feature + `TargetKind::Dispatch`）。
+- **macOS 桌面端仅 Apple Silicon**（GitHub 无 Intel runner），README 已注明；CLI 双架构都有。
+
+## 踩坑清单（高频复发，务必先看）
+
+1. `invoke_handler!` 里的 Windows 专属命令**必须**分 `#[cfg(windows)] / #[cfg(not(windows))]` 两个分支注册，
+   否则 Linux/macOS 编译失败（宏展开是直接符号引用）。
+2. `release.yml` 的 Flatten assets 白名单**必须含 `*.sig`**，否则 latest.json 与签名不发布；
+   不要给这一步加 `continue-on-error`（会掩盖失败）。
+3. 版本号 4 处 + `Cargo.lock` 一起提交；`tauri.conf.json` 的 version 与 Cargo workspace version 是两个地方。
+4. tauri-plugin-log 的 `LogDir` 是**单文件**大小滚动；按日分文件要自定义 `TargetKind::Dispatch`。
+   `timezone_strategy(UseLocal)` 忘了就会行内时间戳回 UTC（0.3.10 的教训，0.3.11 已修）。
+5. `edge://extensions` **拒绝**程序化交互（UIA Invoke 与 SendKeys 无效），必须人工点；
+   解压加载的扩展记录在 **Secure Preferences**（不是 Preferences），查装没装上要看前者。
+6. WebView2 输入框无法用 UIA SetValue/SendKeys 灌值；但按钮 **InvokePattern 可用**（本应用实测有效）。
+7. 推 GitHub 偶尔 HTTPS 挂，**优先 SSH**；`gh` CLI 本机不可用，CI 状态用 `Invoke-RestMethod api.github.com`。
+8. `pnpm tauri dev` 与已装应用共单实例标识 `top.sogrey.blitzdl`：起 dev 前先关已装版本。
+9. Release CI 约 9~16 分钟，轮询间隔 60s 即可，勿频繁重试。
+10. 前端新增测试文件后要确保 `vue-tsc --noEmit` 通过（测试 helper 参数记得给默认值）。
+
+## 后续计划（按优先级）
+
+| 优先级 | 项 | 说明 |
+| --- | --- | --- |
+| **下一步** | **界面 i18n** | 下期任务最后一项。文案目前硬编码中文（App.vue / AddTaskPanel / TaskCard / 状态文案在 `lib/format.ts::statusText`）。建议 vue-i18n，先 zh-CN/en-US 两语言，语言选择持久化到 localStorage，Rust 侧日志文案保持中文即可。别忘了给 i18n 补测试（可用现有 Vitest）。 |
+| 中 | Edge 加载项商店上架 | 需开发者账号 + 描述/权限说明/隐私声明，审核 1~7 天；上架后 Edge 一键安装完整可用。用户已定"后续再说"。 |
+| 中 | Windows Authenticode 证书 | OV 约 1000~2000 元/年 + 身份审核；解决首次安装 SmartScreen，不影响更新。用户决策项。 |
+| 低 | 直播流录制（无 ENDLIST 的 HLS） | 路线图遗留。 |
+| 低 | Torrent / Metalink | 借助外部工具，路线图遗留。 |
+| 忽略 | GitHub Pages 部署空转 | gh-pages 只当扩展文件 CDN 用；Pages 构建每 push 跑一次但无害。 |
+
+## 新对话开场建议
+
+1. 先读本文件 + `README.zh-CN.md`（功能/发版章节）；
+2. `git log --oneline -10` 与 `git status` 确认有没有未提交的半成品；
+3. 动手前跑一遍 `cargo test --workspace` 与 `pnpm test` 确认基线全绿；
+4. 用户的协作偏好：**方案先确认再动手**、**语义分组提交**、**发版按上文 SOP**、
+   界面偏好图标按钮/紧凑布局/深色主题，文档用中文；
+5. 涉及删除、改写历史、轮换密钥、对外发布等敏感操作仍需用户明确确认。
+
+> AI生成

@@ -19,6 +19,8 @@ downloading and resume support**, as a free alternative to commercial
 multithread download tools (IDM, TDM Fast…). Pure Rust core, no bundled
 runtime, no telemetry.
 
+> Developer handbook (build state / release SOP / pitfalls): see [DEV-STATUS.md](DEV-STATUS.md).
+
 - **CLI** — scriptable single / batch downloads with progress bars
 - **Desktop** — Tauri 2 + Vue 3 task manager, pause/resume/retry with one click
 
