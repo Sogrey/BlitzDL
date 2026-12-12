@@ -214,12 +214,14 @@ AES-128 解密与 fMP4 init 分片），暂存到兼作断点状态的 `<输出>
 
 ## 自动更新
 
-顶栏右侧显示当前版本号，点击即检查更新，有新版本时会在下方出现「下载并安装」。
+顶栏产品名旁显示当前版本号，点击即检查更新，有新版本时会在下方出现「下载并安装」。
 
 - 更新包用 **minisign 密钥**签名，应用内置公钥验签通过后才安装——与 Windows 代码签名证书无关，
   因此**没有 OV/EV 证书也能正常更新**。
 - 首次安装与后续更新是两件事：首次安装的 SmartScreen 提示来自未做 Authenticode 签名的安装包；
   自动更新只是把已验签的新安装包交给系统安装器，不会因此被拦。
+- 桌面端自动更新覆盖 Windows 与 macOS（Apple Silicon）。macOS Intel 桌面安装包自 0.3.2 起不再构建
+  （GitHub 已下线 Intel macOS runner），Intel Mac 用户请使用 CLI 版本。
 - 更新源依次尝试 `ghfast.top` 镜像与 GitHub Release 直链，国内网络优先走镜像。
 
 ## 发布
@@ -233,7 +235,8 @@ git push origin v0.1.0
 
 [Release 工作流](.github/workflows/release.yml) 会在三大平台构建（CLI：Linux
 x86_64 glibc/musl、Windows x64、macOS x64/ARM64；桌面端：NSIS `.exe`、
-`.deb`/`.AppImage`、`.dmg`/`.app.tar.gz`），并发布附 `SHA256SUMS.txt` 与 `latest.json`
+`.deb`/`.AppImage`、`.dmg`/`.app.tar.gz`——macOS 桌面安装包**仅 Apple Silicon**），
+并发布附 `SHA256SUMS.txt` 与 `latest.json`
 （自动更新清单）的 GitHub Release。预发布 tag（如 `v0.2.0-rc1`）会自动标记为 pre-release。
 
 ### 发版所需的仓库 Secret

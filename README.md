@@ -217,8 +217,9 @@ then concatenated and remuxed with `ffmpeg -c copy` when the output is
 
 ## Auto-update
 
-The current version is shown in the toolbar — click it to check for updates;
-when one exists a **Download and install** button appears below.
+The current version is shown next to the app name in the toolbar — click it
+to check for updates; when one exists a **Download and install** button
+appears below.
 
 - Update packages are signed with a **minisign key**; the app verifies the
   bundled public key before running the installer. This is independent of
@@ -226,6 +227,9 @@ when one exists a **Download and install** button appears below.
 - First install and later updates are different things: the SmartScreen
   warning comes from an Authenticode-unsigned installer, while updates just
   hand an already-verified installer to the OS and are not blocked.
+- Desktop auto-update covers Windows and macOS **Apple Silicon**. Intel Mac
+  desktop builds were dropped in 0.3.2 (GitHub retired the Intel macOS
+  runner); Intel Mac users can use the CLI builds.
 - Update endpoints are tried in order (`ghfast.top` mirror first, then the
   GitHub Release URL) because direct GitHub downloads are unreachable for
   many users in mainland China.
@@ -263,7 +267,8 @@ git push origin v0.1.0
 
 The [Release workflow](.github/workflows/release.yml) builds on all three
 platforms (CLI: Linux x86_64 glibc/musl, Windows x64, macOS x64/ARM64;
-Desktop: NSIS `.exe`, `.deb`/`.AppImage`, `.dmg`/`.app.tar.gz`) and publishes
+Desktop: NSIS `.exe`, `.deb`/`.AppImage`, `.dmg`/`.app.tar.gz` —
+macOS desktop builds are **Apple Silicon only**) and publishes
 a GitHub Release with `SHA256SUMS.txt` and `latest.json` (the updater
 manifest). Pre-release tags (e.g. `v0.2.0-rc1`) are marked as pre-releases.
 
