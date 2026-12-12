@@ -149,12 +149,27 @@ click a download link and the extension **cancels the browser download and
 wakes BlitzDL with the URL pre-filled** in the "new task" dialog — nothing
 starts without your confirmation.
 
-Install:
+Install (two ways, pick one):
 
-Open the **Extension** panel in the app toolbar and click **Guided
-install** — this opens the browser's extension page and copies the
-extension path to the clipboard. Then enable **Developer mode**, click
-**Load unpacked** and paste the path (Ctrl+V). No admin rights needed.
+**Option 1 — admin one-click (recommended for Chrome)** — open the
+**Extension** panel in the app toolbar and click **Install to browser**,
+then approve one UAC prompt. The app writes a force-install policy to
+`HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist` (it reuses
+an existing numeric slot and never clobbers other products' entries), so
+**Chrome installs and enables the extension from the public update source
+on next launch** — no developer mode involved. The panel's **Remove browser
+integration** button deletes that policy again (also one UAC prompt).
+
+> Edge limitation: Microsoft restricts force-install policies on Windows
+> instances **not joined to an Active Directory domain** to extensions listed
+> in the Edge Add-ons store. On such machines this option skips Edge
+> automatically and tells you to use Option 2; Edge force-install only works
+> on domain machines, or once the extension is published to Edge Add-ons.
+
+**Option 2 — guided install (no admin rights, works for Chrome and Edge)** —
+click **Guided install** in the Extension panel: it opens the browser's
+extension page and copies the extension path to the clipboard. Then enable
+**Developer mode**, click **Load unpacked** and paste the path (Ctrl+V).
 
 Manual fallback (developer mode): open `edge://extensions`, enable
 **Developer mode**, click **Load unpacked** and select the `extension`
@@ -209,6 +224,8 @@ then concatenated and remuxed with `ffmpeg -c copy` when the output is
 - [x] Multi-platform CI/CD (tag `v*` → GitHub Release with CLI binaries + desktop installers)
 - [x] Deep-link `blitzdl://add?url=…`: wakes the app and pre-fills the "new task" dialog for the user to confirm (protocol registered/unregistered by the installer)
 - [x] Browser extension (Chrome/Edge): intercept download links and hand them to BlitzDL via the deep link
+- [x] Two install paths: admin one-click (Chrome policy force-install; Edge store-only on non-domain machines) + guided install
+- [ ] Publish the extension to Edge Add-ons (unlocks full one-click install for Edge)
 - [ ] Live stream recording (HLS without `ENDLIST`)
 - [ ] Task list persistence across desktop restarts
 - [ ] Torrent / Metalink (via external helpers)
