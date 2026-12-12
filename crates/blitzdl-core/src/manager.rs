@@ -89,7 +89,7 @@ pub struct TaskInfo {
     pub supports_range: bool,
     pub resumed: bool,
     pub speed_limit_bps: Option<u64>,
-    pub checksum_algo: Option<&'static str>,
+    pub checksum_algo: Option<String>,
     pub error: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -229,7 +229,7 @@ impl DownloadManager {
             supports_range: false,
             resumed: false,
             speed_limit_bps: opts.speed_limit_bps.filter(|b| *b > 0),
-            checksum_algo: opts.checksum.as_ref().map(|c| c.algorithm_name()),
+            checksum_algo: opts.checksum.as_ref().map(|c| c.algorithm_name().to_string()),
             error: None,
             created_at: now_ms(),
             updated_at: now_ms(),
@@ -264,6 +264,55 @@ impl DownloadManager {
             .map_err(|e| e.to_string())?;
         opts.try_resume = true;
         Ok(self.add_task(opts))
+    }
+
+    /// Re-insert a task persisted by a previous session.
+    ///
+    /// The slot is inert: its pump handle is already finished, so the UI shows
+    /// it as paused (or completed) and [`Self::resume_task`] restarts it from
+    /// the `.blitzdl.json` sidecar on demand. Live segment data is dropped
+    /// because it described a transfer that no longer exists; the byte
+    /// counters are kept so the task card still shows where it stopped.
+    ///
+    /// Call from a Tokio context: the placeholder handle is spawned there.
+    pub fn restore_task(&self, mut info: TaskInfo, opts: DownloadOptions) {
+        if !matches!(info.status, TaskStatus::Completed) {
+            // From the user's point of view every other state means
+            // "interrupted by a restart".
+            info.status = TaskStatus::Paused;
+        }
+        info.speed_bps = 0;
+        info.chunks.clear();
+        info.updated_at = now_ms();
+
+        // Guarantee new ids never collide with restored ones.
+        self.inner
+            .next_id
+            .fetch_max(info.id.saturating_add(1), Ordering::SeqCst);
+
+        let handle = tokio::spawn(async {});
+        let cancel = CancelToken::new();
+        self.inner.tasks.lock().unwrap().insert(
+            info.id,
+            TaskSlot {
+                info,
+                opts,
+                cancel,
+                handle,
+                remove_requested: None,
+            },
+        );
+    }
+
+    /// A copy of the options behind a managed task, so callers can persist
+    /// the resumable parameters (headers, proxy, checksum…) across sessions.
+    pub fn task_opts(&self, id: u64) -> Option<DownloadOptions> {
+        self.inner
+            .tasks
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|s| s.opts.clone())
     }
 
     pub fn list_tasks(&self) -> Vec<TaskInfo> {
@@ -543,7 +592,7 @@ fn patch_info(slot: &mut TaskSlot, ev: &EngineEvent) {
         }
         EngineEvent::Verifying { algorithm } => {
             slot.info.status = TaskStatus::Verifying;
-            slot.info.checksum_algo = Some(algorithm);
+            slot.info.checksum_algo = Some(algorithm.to_string());
         }
         EngineEvent::Completed { bytes, output, .. } => {
             slot.info.status = TaskStatus::Completed;
@@ -584,5 +633,79 @@ fn patch_info(slot: &mut TaskSlot, ev: &EngineEvent) {
             slot.info.speed_bps = 0;
             slot.info.finished_at = Some(now_ms());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_info(id: u64) -> TaskInfo {
+        TaskInfo {
+            id,
+            url: format!("https://example.com/{id}.zip"),
+            filename: format!("{id}.zip"),
+            output: format!("C:\\tmp\\{id}.zip"),
+            status: TaskStatus::Downloading,
+            downloaded: 512,
+            total: 1024,
+            speed_bps: 4096,
+            threads: 8,
+            supports_range: true,
+            resumed: false,
+            speed_limit_bps: None,
+            checksum_algo: None,
+            error: None,
+            created_at: 1,
+            updated_at: 1,
+            finished_at: None,
+            chunks: vec![ChunkProgress {
+                index: 0,
+                start: 0,
+                end: 1024,
+                downloaded: 512,
+            }],
+            segment_mode: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_task_pauses_and_drops_live_segments() {
+        let m = DownloadManager::new();
+        let mut opts = DownloadOptions::default();
+        opts.url = "https://example.com/42.zip".into();
+        opts.output = "C:\\tmp\\42.zip".into();
+        opts.threads = 16;
+        m.restore_task(sample_info(42), opts);
+
+        let list = m.list_tasks();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, 42);
+        assert_eq!(list[0].status, TaskStatus::Paused);
+        assert!(list[0].chunks.is_empty(), "segment view must not survive a restart");
+        assert_eq!(list[0].downloaded, 512, "byte counters are kept");
+        assert_eq!(list[0].speed_bps, 0);
+        assert_eq!(m.task_opts(42).unwrap().threads, 16);
+
+        // A restored task is inert: pausing a terminal task is a no-op.
+        assert!(!m.pause_task(42));
+    }
+
+    #[tokio::test]
+    async fn restore_task_keeps_next_id_ahead() {
+        let m = DownloadManager::new();
+        m.restore_task(sample_info(7), DownloadOptions::default());
+        let next = m.inner.next_id.load(Ordering::SeqCst);
+        assert!(next > 7, "restored ids must never be handed out again");
+    }
+
+    #[tokio::test]
+    async fn restore_task_keeps_completed_status() {
+        let m = DownloadManager::new();
+        let mut info = sample_info(9);
+        info.status = TaskStatus::Completed;
+        info.finished_at = Some(2);
+        m.restore_task(info, DownloadOptions::default());
+        assert_eq!(m.list_tasks()[0].status, TaskStatus::Completed);
     }
 }

@@ -503,7 +503,7 @@ fn update_seg_view(views: &HashMap<u64, SegView>, info: &TaskInfo) {
                 format!("{:02}:{:02}", secs / 60, secs % 60)
             };
             let status_label = if info.status == TaskStatus::Verifying {
-                format!("校验({})", info.checksum_algo.unwrap_or(""))
+                format!("校验({})", info.checksum_algo.as_deref().unwrap_or(""))
             } else {
                 "下载中".to_string()
             };
@@ -703,7 +703,7 @@ fn update_bar(bars: &HashMap<u64, ProgressBar>, info: &TaskInfo, manager: &Downl
         }
         TaskStatus::Verifying => {
             bar.set_style(active_style(0));
-            bar.set_message(format!("{} [校验 {}]", info.filename, info.checksum_algo.unwrap_or("")));
+            bar.set_message(format!("{} [校验 {}]", info.filename, info.checksum_algo.as_deref().unwrap_or("")));
         }
         TaskStatus::Completed => {
             bar.set_style(active_style(0));

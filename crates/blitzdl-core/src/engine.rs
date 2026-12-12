@@ -111,7 +111,8 @@ impl CancelToken {
 // ---------------------------------------------------------------- events ---
 
 /// IP version preference for outgoing connections.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum IpVersion {
     /// Prefer IPv4, fall back to IPv6 (best for networks with broken IPv6
     /// routing — the common cause of "multi-thread downloader crawls").
