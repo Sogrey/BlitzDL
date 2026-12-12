@@ -219,7 +219,8 @@ then concatenated and remuxed with `ffmpeg -c copy` when the output is
 
 The current version is shown next to the app name in the toolbar — click it
 to check for updates; when one exists a **Download and install** button
-appears below.
+appears below. The app also checks silently once on startup and only shows
+the banner when an update actually exists (never when up to date or offline).
 
 - Update packages are signed with a **minisign key**; the app verifies the
   bundled public key before running the installer. This is independent of
@@ -255,6 +256,12 @@ appears below.
 - [ ] Live stream recording (HLS without `ENDLIST`)
 - [x] Task list persistence across desktop restarts (atomic snapshot, newest 200 kept, flushed on exit)
 - [ ] Torrent / Metalink (via external helpers)
+
+Next up:
+
+- [ ] Structured logging via `tauri-plugin-log` (rolling log files + "open log folder" entry; CLI already logs)
+- [ ] Frontend unit tests (Vitest; the Vue layer — task card, add-task panel, updater banner — is currently untested)
+- [ ] UI internationalization (i18n; strings are currently hardcoded Chinese)
 
 ## Releasing
 
