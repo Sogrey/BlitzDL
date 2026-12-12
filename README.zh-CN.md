@@ -167,6 +167,7 @@ Release 也附带独立的 `blitzdl-extension-<tag>.zip`。
 说明：
 
 - 需已安装桌面端（安装器会注册 `blitzdl://` 协议）。
+- **0.3.2 起签名密钥已轮换，扩展 ID 变为 `dpmihmfoalenmdodnpkapinocedodcpl`**：如果你之前手动加载过 0.3.1 的扩展，请先在扩展管理页移除旧条目，再按上面方式装新包（旧扩展不会自动消失）。
 - 首次接管会弹出浏览器标准协议确认弹窗（“此站点正在尝试打开 BlitzDL”），点击**打开**
   即可——这是浏览器对自定义协议的强制安全机制。
 - 扩展弹窗有总开关，并展示最近接管的链接。
@@ -204,10 +205,21 @@ AES-128 解密与 fMP4 init 分片），暂存到兼作断点状态的 `<输出>
 - [x] 深度链接 `blitzdl://add?url=…`：唤起软件并自动预填新建任务（等用户确认后开始；安装器自动注册/注销协议）
 - [x] 浏览器扩展（Chrome/Edge）：拦截下载链接，通过深度链接交给 BlitzDL
 - [x] 扩展安装两种方式：管理员一键安装（Chrome 策略强制装；Edge 非域受官方限制）+ 引导式安装
+- [x] 应用内自动更新（minisign 签名校验，无需 OV/EV 证书）
 - [ ] 扩展上架 Edge 加载项商店（上架后 Edge 一键安装完整可用）
 - [ ] 直播流录制（无 `ENDLIST` 的 HLS）
 - [ ] 桌面端重启后的任务列表持久化
 - [ ] 种子 / Metalink（借助外部工具）
+
+## 自动更新
+
+顶栏右侧显示当前版本号，点击即检查更新，有新版本时会在下方出现「下载并安装」。
+
+- 更新包用 **minisign 密钥**签名，应用内置公钥验签通过后才安装——与 Windows 代码签名证书无关，
+  因此**没有 OV/EV 证书也能正常更新**。
+- 首次安装与后续更新是两件事：首次安装的 SmartScreen 提示来自未做 Authenticode 签名的安装包；
+  自动更新只是把已验签的新安装包交给系统安装器，不会因此被拦。
+- 更新源依次尝试 `ghfast.top` 镜像与 GitHub Release 直链，国内网络优先走镜像。
 
 ## 发布
 
@@ -220,8 +232,20 @@ git push origin v0.1.0
 
 [Release 工作流](.github/workflows/release.yml) 会在三大平台构建（CLI：Linux
 x86_64 glibc/musl、Windows x64、macOS x64/ARM64；桌面端：NSIS `.exe`、
-`.deb`/`.AppImage`、`.dmg`），并发布附 `SHA256SUMS.txt` 的 GitHub Release。
-预发布 tag（如 `v0.2.0-rc1`）会自动标记为 pre-release。
+`.deb`/`.AppImage`、`.dmg`/`.app.tar.gz`），并发布附 `SHA256SUMS.txt` 与 `latest.json`
+（自动更新清单）的 GitHub Release。预发布 tag（如 `v0.2.0-rc1`）会自动标记为 pre-release。
+
+### 发版所需的仓库 Secret
+
+桌面端更新包必须签名，CI 缺少任一 Secret 时 desktop 构建会失败：
+
+| Secret | 内容 |
+| --- | --- |
+| `TAURI_SIGNING_PRIVATE_KEY` | `tauri signer generate` 产出的私钥文件**全文** |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 该私钥的密码 |
+
+私钥丢失后无法再发布可用更新（老版本客户端会验签失败），请离线另存备份。
+本地出包时把 `TAURI_SIGNING_PRIVATE_KEY` 设为私钥文件路径即可。
 
 ## 同类项目
 

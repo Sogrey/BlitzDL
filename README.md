@@ -38,6 +38,7 @@ runtime, no telemetry.
 - ✅ ⚡ BitComet/Thunder style segment view (CLI `-S`, desktop task card)
 - ✅ Deep-link hand-off: browser clicks can wake the app with a pre-filled task (`blitzdl://add?url=…`, registered by the installer)
 - ✅ Browser extension (Chrome / Edge MV3): intercepts download links and hands them to BlitzDL
+- ✅ Built-in self-update: verifies a minisign-signed update package (no OV/EV code-signing certificate required)
 - ✅ Pure Rust, cross-platform (Linux / macOS / Windows), free & MIT licensed
 
 ## Repository layout
@@ -181,6 +182,10 @@ Notes:
 
 - Requires the desktop app installed (its installer registers the `blitzdl://`
   protocol).
+- **The signing key rotated in 0.3.2, so the extension ID is now
+  `dpmihmfoalenmdodnpkapinocedodcpl`**: if you loaded the 0.3.1 extension
+  manually before, remove that old entry in the extensions page first — it
+  will not disappear on its own — then install the new package as above.
 - The first interception opens the browser's standard confirmation dialog
   ("This site is trying to open BlitzDL") — click **Open**. This is mandatory
   browser behaviour for custom protocols.
@@ -209,6 +214,21 @@ staged into a `<output>.parts/` directory that doubles as the resume state,
 then concatenated and remuxed with `ffmpeg -c copy` when the output is
 `*.mp4`. Live streams (no `#EXT-X-ENDLIST`) are rejected — VOD only.
 
+## Auto-update
+
+The current version is shown in the toolbar — click it to check for updates;
+when one exists a **Download and install** button appears below.
+
+- Update packages are signed with a **minisign key**; the app verifies the
+  bundled public key before running the installer. This is independent of
+  Windows Authenticode, so **updates work without an OV/EV certificate**.
+- First install and later updates are different things: the SmartScreen
+  warning comes from an Authenticode-unsigned installer, while updates just
+  hand an already-verified installer to the OS and are not blocked.
+- Update endpoints are tried in order (`ghfast.top` mirror first, then the
+  GitHub Release URL) because direct GitHub downloads are unreachable for
+  many users in mainland China.
+
 ## Roadmap
 
 - [x] Range chunk download
@@ -225,6 +245,7 @@ then concatenated and remuxed with `ffmpeg -c copy` when the output is
 - [x] Deep-link `blitzdl://add?url=…`: wakes the app and pre-fills the "new task" dialog for the user to confirm (protocol registered/unregistered by the installer)
 - [x] Browser extension (Chrome/Edge): intercept download links and hand them to BlitzDL via the deep link
 - [x] Two install paths: admin one-click (Chrome policy force-install; Edge store-only on non-domain machines) + guided install
+- [x] In-app self-update (minisign-verified, no OV/EV certificate needed)
 - [ ] Publish the extension to Edge Add-ons (unlocks full one-click install for Edge)
 - [ ] Live stream recording (HLS without `ENDLIST`)
 - [ ] Task list persistence across desktop restarts
@@ -241,9 +262,23 @@ git push origin v0.1.0
 
 The [Release workflow](.github/workflows/release.yml) builds on all three
 platforms (CLI: Linux x86_64 glibc/musl, Windows x64, macOS x64/ARM64;
-Desktop: NSIS `.exe`, `.deb`/`.AppImage`, `.dmg`) and publishes a GitHub
-Release with `SHA256SUMS.txt`. Pre-release tags (e.g. `v0.2.0-rc1`) are
-marked as pre-releases.
+Desktop: NSIS `.exe`, `.deb`/`.AppImage`, `.dmg`/`.app.tar.gz`) and publishes
+a GitHub Release with `SHA256SUMS.txt` and `latest.json` (the updater
+manifest). Pre-release tags (e.g. `v0.2.0-rc1`) are marked as pre-releases.
+
+### Repository secrets required to release
+
+Desktop update packages must be signed; the `desktop` job fails if either
+secret is missing:
+
+| Secret | Value |
+| --- | --- |
+| `TAURI_SIGNING_PRIVATE_KEY` | Full contents of the private key emitted by `tauri signer generate` |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password of that key |
+
+Lose the private key and you can no longer ship updates that existing
+clients will accept — keep an offline backup. For local release builds,
+point `TAURI_SIGNING_PRIVATE_KEY` at the key file path.
 
 ## Similar projects
 
