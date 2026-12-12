@@ -1,6 +1,6 @@
 # BlitzDL 开发状态交接（DEV-STATUS）
 
-> 最后更新：2026-12-13 · 当前版本 **v0.3.11**（latest）· main 分支已同步
+> 最后更新：2026-12-13 · 当前版本 **v0.3.11**（latest）· 界面 i18n 已完成，待推送/待决策发版
 > 用途：新对话 / 新协作者快速接入。**改完重要节点请更新本文件**（顶部日期 + 版本 + 状态表）。
 
 ## 一分钟速览
@@ -11,9 +11,11 @@
 | 技术栈 | Rust（core/CLI）+ Tauri 2 + Vue3/TS/Vite + MV3 浏览器扩展 |
 | 仓库 | `F:\github\sogrey\blitzdl`，远端 `git@github.com:Sogrey/BlitzDL.git`（SSH 推送，gh CLI 不可用，CI 用 REST API 轮询） |
 | 当前版本 | **v0.3.11**（tag 已推，Release 16 资产，latest.json 三平台签名） |
-| 测试水位 | **Rust 61 例 + 前端 61 例全绿**；CI 4 个 job（Test×3 平台 + Frontend） |
+| 测试水位 | **Rust 61 例 + 前端 83 例全绿**；CI 4 个 job（Test×3 平台 + Frontend） |
 | 已装体验证 | 本机 `F:\AI\BlitzDL` 为 0.3.11；0.3.10→0.3.11 OTA 更新 72s 完成 |
-| 下期任务 | **界面 i18n**（下期任务只剩这最后一项） |
+| 本期进度 | **界面 i18n 已完成**（vue-i18n zh-CN/en-US + 顶栏一键切换 + localStorage 持久化，新增 22 例测试）；本期规划任务全部清零 |
+| 待用户决策 | 是否升版 0.3.12 发版（i18n 是用户可见变化，需走发版 SOP） |
+| 中期待办 | Edge 商店上架、Windows Authenticode 证书（均为用户决策项） |
 
 ## 仓库地图
 
@@ -21,10 +23,11 @@
 crates/blitzdl-core      下载引擎/manager/校验/HLS/yt-dlp（37+9+9 测试）
 crates/blitzdl-cli       CLI（clap + indicatif）
 apps/desktop             Vue 前端（src）+ Tauri 壳（src-tauri）
-  src/App.vue            主界面（733 行）；更新提示条 UI
+  src/App.vue            主界面（更新提示条、扩展面板、恢复任务、语言切换）
   src/components/        AddTaskPanel / TaskCard（各有 *.test.ts）
-  src/composables/       useTasks（IPC 事件 store）/ useUpdater（更新状态机 + 测试）
-  src/lib/format.ts      fmtBytes/fmtEta/percent/statusText（+ 测试）
+  src/i18n/              zh-CN / en-US 文案 + 检测/持久化 + testing 工具（key 集合一致有测试保证）
+  src/composables/       useTasks（IPC 事件 store）/ useUpdater（更新状态机，文案由注入的 t 生成）
+  src/lib/format.ts      fmtBytes/fmtEta/percent/statusKey（+ 测试）
   src/types.ts           与 Rust TaskInfo 镜像的类型与判定函数（+ 测试）
   src-tauri/src/lib.rs   全部 command + 事件循环 + 插件装配（~900 行，核心文件）
   src-tauri/src/store.rs 任务快照（tasks.json 原子写/节流/200 条上限）
@@ -132,12 +135,19 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
 
 | 优先级 | 项 | 说明 |
 | --- | --- | --- |
-| **下一步** | **界面 i18n** | 下期任务最后一项。文案目前硬编码中文（App.vue / AddTaskPanel / TaskCard / 状态文案在 `lib/format.ts::statusText`）。建议 vue-i18n，先 zh-CN/en-US 两语言，语言选择持久化到 localStorage，Rust 侧日志文案保持中文即可。别忘了给 i18n 补测试（可用现有 Vitest）。 |
+| **待决策** | **升版 0.3.12 发版** | i18n 是用户可见变化；确认后按发版 SOP 执行（4 处版本号 + crx + gh-pages + tag）。 |
 | 中 | Edge 加载项商店上架 | 需开发者账号 + 描述/权限说明/隐私声明，审核 1~7 天；上架后 Edge 一键安装完整可用。用户已定"后续再说"。 |
 | 中 | Windows Authenticode 证书 | OV 约 1000~2000 元/年 + 身份审核；解决首次安装 SmartScreen，不影响更新。用户决策项。 |
 | 低 | 直播流录制（无 ENDLIST 的 HLS） | 路线图遗留。 |
 | 低 | Torrent / Metalink | 借助外部工具，路线图遗留。 |
 | 忽略 | GitHub Pages 部署空转 | gh-pages 只当扩展文件 CDN 用；Pages 构建每 push 跑一次但无害。 |
+
+> 已完成（2026-12-13）：**界面 i18n**。vue-i18n 11 + Composition API；`src/i18n/` 双语目录；
+> 顶栏地球按钮一键切换（`otherLocale`），选择写入 `localStorage["blitzdl.locale"]`，
+> 首启无记录时跟随系统语言，`<html lang>` 同步；useUpdater 文案改为注入 `t` 函数生成；
+> `format.statusText` → `statusKey`（返回 key，未知状态回退原值）；TaskCard 分段状态改为
+> 语义枚举 + i18n key；Rust 侧日志/错误文案保持中文不本地化。测试新增 22 例（key 集合一致、
+> 空串、插值符对齐、语言检测/持久化、组件双语渲染、App 级切换），前端 61 → 83 例。
 
 ## 新对话开场建议
 

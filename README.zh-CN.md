@@ -39,6 +39,7 @@ BlitzDL 是一个开源下载器，提供**多线程分块下载与断点续传*
 - ✅ 深度链接交付：网页点击即可唤起软件并预填任务（`blitzdl://add?url=…`，安装器自动注册协议）
 - ✅ 浏览器扩展（Chrome / Edge MV3）：拦截网页下载链接，一键交给 BlitzDL
 - ✅ 任务列表跨重启持久化：未完成的任务重启后保持「已暂停」，headers / 代理 / 校验参数一并保留
+- ✅ 界面中英双语（vue-i18n）：顶栏一键切换，自动记住选择，首启跟随系统语言
 - ✅ 纯 Rust，跨平台（Linux / macOS / Windows），免费且 MIT 协议
 
 ## 仓库结构
@@ -217,8 +218,8 @@ AES-128 解密与 fMP4 init 分片），暂存到兼作断点状态的 `<输出>
 下期任务：
 
 - [x] 日志接入：`tauri-plugin-log` 按日分文件（`blitzdl-YYYY-MM-DD.log`，OS 日志目录，仅关键事件，保留最近 14 天），状态栏「日志」按钮打开目录；CLI 侧已有日志
-- [x] 前端单元测试（Vitest，61 例：format/types 工具函数、useTasks 事件 store、useUpdater 状态机、任务卡片与新建面板交互；已接入 CI）
-- [ ] 界面国际化 i18n（目前文案硬编码中文）
+- [x] 前端单元测试（Vitest，83 例：format/types 工具函数、useTasks 事件 store、useUpdater 状态机、任务卡片与新建面板交互、i18n 语言目录与切换、App 级语言切换；已接入 CI）
+- [x] 界面国际化 i18n（vue-i18n：zh-CN / en-US，顶栏一键切换，选择持久化到 localStorage，首启跟随系统语言；Rust 日志保持中文）
 
 ## 自动更新
 

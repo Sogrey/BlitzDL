@@ -41,6 +41,7 @@ runtime, no telemetry.
 - ✅ Deep-link hand-off: browser clicks can wake the app with a pre-filled task (`blitzdl://add?url=…`, registered by the installer)
 - ✅ Browser extension (Chrome / Edge MV3): intercepts download links and hands them to BlitzDL
 - ✅ Task list survives restarts: unfinished tasks come back as paused, with their headers, proxy and checksum intact
+- ✅ Bilingual UI (vue-i18n): one-click Chinese / English toggle in the top bar, choice remembered, OS language followed on first run
 - ✅ Built-in self-update: verifies a minisign-signed update package (no OV/EV code-signing certificate required)
 - ✅ Pure Rust, cross-platform (Linux / macOS / Windows), free & MIT licensed
 
@@ -262,8 +263,8 @@ the banner when an update actually exists (never when up to date or offline).
 Next up:
 
 - [x] Structured logging via `tauri-plugin-log` (daily files `blitzdl-YYYY-MM-DD.log` in the OS log dir, key events only, newest 14 days kept; "logs" entry in the status bar opens the folder; CLI already logs)
-- [x] Frontend unit tests (Vitest, 61 cases: format/types helpers, useTasks event store, useUpdater state machine, TaskCard & AddTaskPanel interactions; wired into CI)
-- [ ] UI internationalization (i18n; strings are currently hardcoded Chinese)
+- [x] Frontend unit tests (Vitest, 83 cases: format/types helpers, useTasks event store, useUpdater state machine, TaskCard & AddTaskPanel interactions, i18n catalogs & switching, App-level language toggle; wired into CI)
+- [x] UI internationalization (vue-i18n: zh-CN / en-US, one-click toggle in the top bar, choice persisted to localStorage, OS language followed on first run; Rust-side logs stay Chinese)
 
 ## Releasing
 
