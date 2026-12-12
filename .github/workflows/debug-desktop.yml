@@ -10,6 +10,9 @@ on:
   push:
     paths:
       - ".github/workflows/debug-desktop.yml"
+      - "apps/desktop/src-tauri/**"
+      - "apps/desktop/src/**"
+      - "apps/desktop/package.json"
   workflow_dispatch:
 
 permissions:

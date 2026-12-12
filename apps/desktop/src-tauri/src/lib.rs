@@ -622,7 +622,9 @@ pub fn run() -> Result<()> {
     let manager = DownloadManager::new();
     let manager_for_events = manager.clone();
 
-    tauri::Builder::default()
+    // Handler registration is target-dependent (see below), so the builder
+    // is built up first and `.run()` is called at the end.
+    let builder = tauri::Builder::default()
         // Must stay the FIRST plugin (single-instance contract). A
         // `blitzdl://` launch while the app is already running lands here.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -683,25 +685,49 @@ pub fn run() -> Result<()> {
                 }
             });
             Ok(())
-        })
-        .invoke_handler(tauri::generate_handler![
-            list_tasks,
-            default_download_dir,
-            add_task,
-            pause_task,
-            resume_task,
-            remove_task,
-            set_global_limit,
-            global_limit,
-            resume_from_meta,
-            scan_resumables,
-            take_deep_link,
-            browser_extension_path,
-            install_browser_extension_admin,
-            remove_browser_extension_admin,
-            open_extensions_page,
-            open_in_file_manager,
-        ])
+        });
+
+    // The admin force-install commands only exist on Windows, and
+    // `generate_handler!` expands to direct symbol references — listing them
+    // unconditionally breaks the Linux/macOS build. Register them per target.
+    #[cfg(windows)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        list_tasks,
+        default_download_dir,
+        add_task,
+        pause_task,
+        resume_task,
+        remove_task,
+        set_global_limit,
+        global_limit,
+        resume_from_meta,
+        scan_resumables,
+        take_deep_link,
+        browser_extension_path,
+        install_browser_extension_admin,
+        remove_browser_extension_admin,
+        open_extensions_page,
+        open_in_file_manager,
+    ]);
+    #[cfg(not(windows))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        list_tasks,
+        default_download_dir,
+        add_task,
+        pause_task,
+        resume_task,
+        remove_task,
+        set_global_limit,
+        global_limit,
+        resume_from_meta,
+        scan_resumables,
+        take_deep_link,
+        browser_extension_path,
+        open_extensions_page,
+        open_in_file_manager,
+    ]);
+
+    builder
         .run(tauri::generate_context!())
         .map_err(|e| blitzdl_core::Error::Other(e.into()))?;
     Ok(())
