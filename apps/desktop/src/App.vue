@@ -173,23 +173,33 @@ async function guideInstall(): Promise<void> {
 
 let unlistenDeepLink: UnlistenFn | null = null;
 
-async function checkForUpdate(): Promise<void> {
+/** Check for updates. `silent` is used for the startup auto-check: no
+ * "checking…" flash, and nothing is shown when already up to date or when
+ * the endpoint is unreachable — the banner only appears when an update
+ * actually exists. Manual clicks always show full feedback. */
+async function checkForUpdate(silent = false): Promise<void> {
   if (updState.value === "checking" || updState.value === "downloading") return;
   updState.value = "checking";
-  updMsg.value = "正在检查更新…";
+  if (!silent) updMsg.value = "正在检查更新…";
   try {
     const update = await check();
     if (!update) {
-      updState.value = "latest";
-      updMsg.value = `已是最新版本 v${appVersion.value}`;
+      updState.value = "idle";
+      if (!silent) {
+        updState.value = "latest";
+        updMsg.value = `已是最新版本 v${appVersion.value}`;
+      }
       return;
     }
     pendingUpdate = update;
     updState.value = "available";
     updMsg.value = `发现新版本 v${update.version}（当前 v${appVersion.value}）`;
   } catch (e) {
-    updState.value = "error";
-    updMsg.value = `检查更新失败：${String(e)}`;
+    updState.value = "idle";
+    if (!silent) {
+      updState.value = "error";
+      updMsg.value = `检查更新失败：${String(e)}`;
+    }
   }
 }
 
@@ -260,6 +270,11 @@ onMounted(async () => {
   } catch {
     appVersion.value = "";
   }
+  // Startup auto-check: silent — the banner only shows when an update exists.
+  // Delayed a bit so it never competes with task-list restore on cold start.
+  setTimeout(() => {
+    void checkForUpdate(true);
+  }, 1500);
   try {
     defaultDir.value = await invoke<string>("default_download_dir");
   } catch {
@@ -299,7 +314,7 @@ onUnmounted(() => {
           />
         </svg>
         <span class="title">BlitzDL</span>
-        <button class="ver-link" type="button" title="点击检查更新" @click="checkForUpdate">
+        <button class="ver-link" type="button" title="点击检查更新" @click="checkForUpdate()">
           {{ appVersion ? `v${appVersion}` : "版本" }}
         </button>
         <span class="tagline">多线程下载器</span>
