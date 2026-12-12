@@ -1,6 +1,6 @@
 # BlitzDL 开发状态交接（DEV-STATUS）
 
-> 最后更新：2026-12-13 · 当前版本 **v0.3.11**（latest）· 界面 i18n 已完成，待推送/待决策发版
+> 最后更新：2026-12-13 · 当前版本 **v0.3.12**（latest）· 本期规划任务全部完成并发版，main 与远端同步
 > 用途：新对话 / 新协作者快速接入。**改完重要节点请更新本文件**（顶部日期 + 版本 + 状态表）。
 
 ## 一分钟速览
@@ -10,11 +10,10 @@
 | 项目 | BlitzDL：免费开源多线程下载器（对标 IDM/迅雷极简版），MIT |
 | 技术栈 | Rust（core/CLI）+ Tauri 2 + Vue3/TS/Vite + MV3 浏览器扩展 |
 | 仓库 | `F:\github\sogrey\blitzdl`，远端 `git@github.com:Sogrey/BlitzDL.git`（SSH 推送，gh CLI 不可用，CI 用 REST API 轮询） |
-| 当前版本 | **v0.3.11**（tag 已推，Release 16 资产，latest.json 三平台签名） |
+| 当前版本 | **v0.3.12**（tag 已推，Release 16 资产，latest.json 三平台签名，CI run 49010063849 success） |
 | 测试水位 | **Rust 61 例 + 前端 83 例全绿**；CI 4 个 job（Test×3 平台 + Frontend） |
-| 已装体验证 | 本机 `F:\AI\BlitzDL` 为 0.3.11；0.3.10→0.3.11 OTA 更新 72s 完成 |
-| 本期进度 | **界面 i18n 已完成**（vue-i18n zh-CN/en-US + 顶栏一键切换 + localStorage 持久化，新增 22 例测试）；本期规划任务全部清零 |
-| 待用户决策 | 是否升版 0.3.12 发版（i18n 是用户可见变化，需走发版 SOP） |
+| 已装体验证 | 本机 `F:\AI\BlitzDL` 已 OTA 升至 0.3.12（约 86s）；语言切换中英往返 + 重启记忆均真机验证通过 |
+| 本期进度 | **i18n 完成并已发版**（vue-i18n zh-CN/en-US + 顶栏一键切换 + localStorage 持久化，前端测试 61→83）；路线图下期任务全部清零 |
 | 中期待办 | Edge 商店上架、Windows Authenticode 证书（均为用户决策项） |
 
 ## 仓库地图
@@ -130,17 +129,27 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
 8. `pnpm tauri dev` 与已装应用共单实例标识 `top.sogrey.blitzdl`：起 dev 前先关已装版本。
 9. Release CI 约 9~16 分钟，轮询间隔 60s 即可，勿频繁重试。
 10. 前端新增测试文件后要确保 `vue-tsc --noEmit` 通过（测试 helper 参数记得给默认值）。
+11. **OTA 后本地验证若出现“语言偏好丢失/界面回退”类怪象，先查孤儿 WebView 进程**：OTA 强杀旧进程后
+    `msedgewebview2.exe` 可能残留并占用 `EBWebView` 数据目录，新实例会挂到陈旧浏览器进程上读到旧
+    localStorage。排查：`Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'"` 找
+    `--user-data-dir` 含 `top.sogrey.blitzdl` 的残留并结束，再做干净复验（0.3.12 发版当晚实际遇到，
+    清理后语言切换/重启记忆全部正常，非产品缺陷）。
+12. PowerShell UIA 自动化：命令行里直接写中文字符串匹配 `Name` 属性可能因编码不匹配而找不到，
+    改用 `[char]0x4E2D` 这类码位构造或按名称长度筛按钮；WebView2 按钮的 `InvokePattern` 可用。
 
 ## 后续计划（按优先级）
 
 | 优先级 | 项 | 说明 |
 | --- | --- | --- |
-| **待决策** | **升版 0.3.12 发版** | i18n 是用户可见变化；确认后按发版 SOP 执行（4 处版本号 + crx + gh-pages + tag）。 |
 | 中 | Edge 加载项商店上架 | 需开发者账号 + 描述/权限说明/隐私声明，审核 1~7 天；上架后 Edge 一键安装完整可用。用户已定"后续再说"。 |
 | 中 | Windows Authenticode 证书 | OV 约 1000~2000 元/年 + 身份审核；解决首次安装 SmartScreen，不影响更新。用户决策项。 |
 | 低 | 直播流录制（无 ENDLIST 的 HLS） | 路线图遗留。 |
 | 低 | Torrent / Metalink | 借助外部工具，路线图遗留。 |
 | 忽略 | GitHub Pages 部署空转 | gh-pages 只当扩展文件 CDN 用；Pages 构建每 push 跑一次但无害。 |
+
+> 已完成（2026-12-13）：**v0.3.12 发版**（i18n + 前端 83 例测试 + CI）。发版后 gh-pages 已同步
+> crx 与 update.xml（d0c6fb0）；真机 0.3.11→0.3.12 OTA 约 86s 完成；语言切换（中↔英）与
+> 重启记忆均真机验证通过。**本期全部规划任务收尾。**
 
 > 已完成（2026-12-13）：**界面 i18n**。vue-i18n 11 + Composition API；`src/i18n/` 双语目录；
 > 顶栏地球按钮一键切换（`otherLocale`），选择写入 `localStorage["blitzdl.locale"]`，
