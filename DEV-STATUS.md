@@ -9,9 +9,9 @@
 | 技术栈 | Rust（core/CLI）+ Tauri 2 + Vue3/TS/Vite + MV3 浏览器扩展 |
 | 仓库 | `F:\github\sogrey\blitzdl`，远端 `git@github.com:Sogrey/BlitzDL.git`（SSH 推送，gh CLI 不可用，CI 用 REST API 轮询） |
 | 当前版本 | **v0.3.14**（tag 已推，Release 16 资产，latest.json 三平台签名，含 gh-pages 扩展同步 b5f2e53） |
-| 测试水位 | **Rust 76 例 + 前端 113 例全绿**（2026-12-13：失败可观测性 +7，重复 URL 检测前端 +6）；CI 4 个 job（Test×3 平台 + Frontend） |
+| 测试水位 | **Rust 77 例 + 前端 113 例全绿**（2026-12-13：失败可观测性 +7，救援发布闸门 +1，重复 URL 检测前端 +6）；CI 4 个 job（Test×3 平台 + Frontend） |
 | 已装体验证 | 本机 `F:\AI\BlitzDL` 已升至 **0.3.14**（真机 OTA 0.3.13→0.3.14 验证通过：UIA 点版本号→下载并安装→NSIS 静默安装→自动拉起，界面显示 v0.3.14；0.3.13 为用户手动 NSIS 安装） |
-| 本期进度 | **「失败可观测性」+「重复 URL 检测」已完成待发版**（本地已提交未推送，用户 2026-12-13 定）；顺带修复增益验证从未触发的存量缺陷（f571bec）；一期剩余：换源续传 relink、保留 mtime + cf-mitigated（用户已定落后期排期）；上期「救援策略升级+重新下载」已随 v0.3.14 发版 |
+| 本期进度 | **「失败可观测性」+「重复 URL 检测」已完成并推送**（main 与远端同步，待 v0.3.15 发版）；顺带修复增益验证从未触发的存量缺陷（f571bec）；一期剩余：换源续传 relink、保留 mtime + cf-mitigated（用户已定落后期排期）；上期「救援策略升级+重新下载」已随 v0.3.14 发版 |
 | 中期待办 | Edge 商店上架、Windows Authenticode 证书（均为用户决策项） |
 
 ## 仓库地图
@@ -75,16 +75,16 @@ git tag vX.Y.Z; git push origin main vX.Y.Z
 | 日志 | `%LOCALAPPDATA%\top.sogrey.blitzdl\logs\blitzdl-YYYY-MM-DD.log`（保留 14 天） |
 | Rust 环境 | CARGO_HOME=`D:\Programs\rust\cargo`，CARGO_TARGET_DIR=`D:\Programs\rust\target`，走 rsproxy 镜像 |
 | ffmpeg | `D:\Programs\ffmpeg\bin`（HLS 合并用） |
-| .temp/ | 一次性脚本与截图（已 gitignore，可随时清理） |
+| .temp/ | 一次性脚本与截图（已 gitignore，可随时清理）；含本地竞品源码参考副本，仅存于本机、未被 git 记录，勿提交、勿片段搬运 |
 
 ## 常用验证命令
 
 ```powershell
 cargo check --workspace                      # Rust 编译
-cargo test --workspace                       # Rust 61 例
+cargo test --workspace                       # Rust 77 例
 cd apps\desktop
 pnpm exec vue-tsc --noEmit                   # 前端类型
-pnpm test                                    # 前端 83 例（Vitest）
+pnpm test                                    # 前端 113 例（Vitest）
 pnpm build                                   # 构建（含类型检查）
 pnpm tauri dev                               # 本地起桌面端（单实例：先关已装版本）
 pnpm tauri build --bundles nsis              # 本地产安装包（需签名 env，见发版 SOP）
@@ -215,6 +215,14 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
     教训：**计数型机制的自证测试要断言计数器本身，不要拿下游副作用（请求数/时长）当代理指标**——
     代理指标可能被其它机制（窗口下限/预算）兜底，测了也不背书；拆分提交时用【回退其余文件→只留修复→
     全量跑绿→提交→还原】的流程验证中间态。
+16. **Vue 模板里 `@click="submit"` 会把 PointerEvent 当首个参数传给 `submit(force)`**：`force` 被事件对象
+    顶成 truthy，重复 URL 检测被静默跳过。必须写 `@click="submit()"`；凡"带参数的提交/确认"处理函数，
+    模板里都要显式调用，不要裸绑函数名。
+17. **增益验证窗口与再发布冷却只隔 1 秒**：判定由 300ms 心跳驱动，`MissedTickBehavior::Delay` 会让迟到的
+    心跳顺延；慢机器/CI 上判定可能晚于 6s 冷却，第二波无效救援抢先发布（`hits==3` 类断言随机抖）。修复：
+    `try_publish_rescue` 在 `pending_arm`/`armed` 期间一律拒发，一波出结论再发下一波，冷却退化为纯节奏参数。
+    另：GitHub job 日志需鉴权才能取，匿名只能看注解/产物；CI 失败时必须自动注解失败用例名并上传日志，
+    否则只能靠猜（v0.3.14 窗口期 macOS 连续 3 次失败就吃了这个亏）。
 
 ## 后续计划（按优先级，含 2026-12-13 竞品调研产出排期）
 
@@ -227,7 +235,7 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
 | 一期 | ~~**P0**~~ 已完成（v0.3.13 已发版） | 下载完成操作：打开 / 打开所在文件夹 / 另存为 + 删除下拉（用户 2026-12-13 定） | **已发版**（提交 8eed821）：含右键状态化菜单与文件缺失置灰，详见下方「已完成」条目。 | — |
 | 一期 | ~~**P0**~~ 已完成（v0.3.14 已发版） | 救援策略升级：动态再切分 + 增益验证 + 空片并吞 | **已发版**（提交 6161b39）：窗口下限 512 KiB、每分片窗口预算 3、`RESCUE_REPUBLISH_SECS=6`、增益判定 `rescue_gain_ok`（速度增幅 ≥0.8×连接增幅，否则任务级停发）、500ms 窗口化 EMA、空闲 worker 轮询等窗、零字节失败静默并吞、救援并发上限=线程数、发布自共享游标+认领重定基。详见下方「已完成」条目。 | — |
 | 一期 | **P0** | 完成任务「重新下载」按钮（用户 2026-12-13 定） | 已实现（6e67e9c，待发版）：完成态新增 ⟳ 按钮，`redownload_task` 以 `try_resume=false` 全新重下（忽略旧 sidecar/残留文件），文件被外部删除后无需先删任务即可重取；右键菜单同项。文件缺失时该按钮不受置灰限制。已随 v0.3.14 发版。 | 0.5 天 |
-| 一期 | ~~**P0**~~ 已完成（本地已提交，待发版） | 重复 URL 检测（用户 2026-12-13 需求） | 新建下载时按下载地址精确匹配历史任务：命中则弹确认条（当前状态 + 文件是否存在 + 输出路径），主按钮按状态给出「重新下载（完成态）/继续下载（暂停/失败态）/定位（进行中）」，另有「仍要新建/取消」；主动作完成后关闭面板并滚动高亮定位到该任务卡。详见下方「已完成」条目。 | — |
+| 一期 | ~~**P0**~~ 已完成（已推送，待发版） | 重复 URL 检测（用户 2026-12-13 需求） | 新建下载时按下载地址精确匹配历史任务：命中则弹确认条（当前状态 + 文件是否存在 + 输出路径），主按钮按状态给出「重新下载（完成态）/继续下载（暂停/失败态）/定位（进行中）」，另有「仍要新建/取消」；主动作完成后关闭面板并滚动高亮定位到该任务卡。详见下方「已完成」条目。 | — |
 | 一期 | ~~**P0**~~ 已完成（待发版） | 失败可观测性：重试计数与救援过程进任务详情/日志 | **已实现**（f571bec+5907755+ebaea92）：TaskStats/EngineStats 随 Progress 事件上报（retries / rescuePublished / rescueHits / accelDisabled），TaskInfo 增 4 字段（serde default 兼容旧快照），任务卡 stats 行诊断片段（非零才显示）+ tooltip，失败日志附摘要；HLS 分段重试同一计数。详见下方「已完成」条目。 | — |
 | 一期 | **P2 顺手项** | 换源续传（relink） | 任务中途换 URL：新资源支持 Range 且文件大小一致才允许，进度原样保留；与镜像切换天然契合。 | 1~2 天 |
 | 一期 | **P2 顺手项** | 保留服务器 mtime + 识别 `cf-mitigated` | 完成后按 `Last-Modified` 设置本地文件时间（默认关）；响应含 `cf-mitigated` 判永久错误不浪费重试。 | 0.5 天 |
@@ -261,6 +269,13 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
 
 > 判断口径：**"能不能抄"取决于上游许可，不取决于"改动多少"**。GPL 项目一律只提炼规格；MIT/Apache 项目才允许参考代码，且必须保留声明。拿不准时先问用户。
 
+> 已完成（2026-12-13）：**CI 可诊断性 + 救援发布闸门（待随 v0.3.15 发版）**。ci.yml 的测试步骤改为
+> `tee cargo-test.log`（`set -o pipefail` 保持失败红灯）；失败时新增两步：解析 libtest 的 `failures:`
+> 块把用例名打成 `::error::` 注解（匿名 API 也能读到，不必拉 job log），并把日志作为产物上传（保留 7 天）。
+> core：`try_publish_rescue` 在验证窗口（`pending_arm`/`armed`）期间拒绝发布新窗口，消除「5s 验证 vs
+> 6s 冷却只剩 0.9s、判定又依赖 300ms 心跳」的竞态，避免慢机器/CI 上漏进第二波无效救援。
+> 验证：Rust 77 例全绿（新增 `rescue_publish_gate_budget_and_kill_switch` 单测），前端 113 例不变。
+
 > 已完成（2026-12-13）：**v0.3.14 发版**（救援策略升级 + 完成任务重新下载）。流程：
 > 版本 4 处升 0.3.14（0332453）→ CRX3 重打且扩展 ID 校验一致 → gh-pages 同步 crx+update.xml
 > （b5f2e53）→ tag v0.3.14 推送（main ad15ebe..0332453，2 笔）→ Release CI 约 8 分钟 → 16 资产，
@@ -268,7 +283,7 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
 > （UIA 自动化：点版本号→下载并安装→NSIS 静默安装→自动拉起，界面显示 v0.3.14；脚本存
 > `.temp\ota-verify-running.ps1`）。跨盘另存为（copy+delete 降级）仍待用户下次实际使用时观察。
 
-> 已完成（2026-12-13）：**重复 URL 检测（用户需求，本地已提交，待发版）**。新建下载提交时先
+> 已完成（2026-12-13）：**重复 URL 检测（用户需求，已推送，待发版）**。新建下载提交时先
 > `list_tasks` 按下载地址**精确匹配**历史任务（fail-open：查询失败不拦截添加）：命中则不提交，弹内嵌
 > 确认条——展示任务名、当前状态、终态任务探测 `task_file_exists` 的「文件仍存在/已不存在」与输出路径；
 > 主按钮按状态自适应：完成→「重新下载」（redownload_task）、暂停/失败→「继续下载」（resume_task）、

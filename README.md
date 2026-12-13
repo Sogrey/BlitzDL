@@ -263,7 +263,7 @@ the banner when an update actually exists (never when up to date or offline).
 Next up:
 
 - [x] Structured logging via `tauri-plugin-log` (daily files `blitzdl-YYYY-MM-DD.log` in the OS log dir, key events only, newest 14 days kept; "logs" entry in the status bar opens the folder; CLI already logs)
-- [x] Frontend unit tests (Vitest, 83 cases: format/types helpers, useTasks event store, useUpdater state machine, TaskCard & AddTaskPanel interactions, i18n catalogs & switching, App-level language toggle; wired into CI)
+- [x] Frontend unit tests (Vitest, 113 cases: format/types helpers, useTasks event store, useUpdater state machine, TaskCard & AddTaskPanel interactions, i18n catalogs & switching, App-level language toggle; wired into CI)
 - [x] UI internationalization (vue-i18n: zh-CN / en-US, one-click toggle in the top bar, choice persisted to localStorage, OS language followed on first run; Rust-side logs stay Chinese)
 
 ## Releasing
