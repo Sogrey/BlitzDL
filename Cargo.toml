@@ -46,6 +46,7 @@ cbc = { version = "0.1", features = ["alloc", "block-padding"] }
 clap = { version = "4", features = ["derive", "wrap_help"] }
 indicatif = "0.17"
 url = "2"
+log = "0.4"
 
 [profile.release]
 lto = true

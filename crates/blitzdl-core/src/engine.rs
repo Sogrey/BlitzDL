@@ -47,6 +47,26 @@ const META_SAVE_INTERVAL: Duration = Duration::from_secs(1);
 const BACKOFF_START: Duration = Duration::from_millis(500);
 const BACKOFF_MAX: Duration = Duration::from_secs(8);
 
+// ------------------------------------------- slow-segment rescue policy --
+// Spec (2026-12-13, informed by the GPL competitor survey — behavior
+// re-implemented from scratch, no code borrowed):
+
+/// Never publish rescue help for a tail smaller than this: below it a new
+/// connection costs more than it can amortize.
+const RESCUE_MIN_SPAN: u64 = 512 * 1024;
+/// Rescue windows per chunk over a task's lifetime (bounded multi-split).
+const RESCUE_MAX_PER_CHUNK: u32 = 3;
+/// After publishing, the owner waits this long before it may publish
+/// again — deliberately ONE TICK longer than `ACCEL_VERIFY_SECS` so the
+/// gain verdict can gate the next wave instead of always racing it.
+const RESCUE_REPUBLISH_SECS: u64 = 6;
+/// A rescue wave is judged this many seconds after it started.
+const ACCEL_VERIFY_SECS: u64 = 5;
+/// Speed gain must reach 0.8 × worker gain, else auto-rescue is disabled
+/// for the rest of the task (more connections into a saturated pipe only
+/// add load).
+const ACCEL_GAIN_FACTOR: f64 = 0.8;
+
 /// Sentinel used in progress events when the total size is unknown
 /// (server streams without `Content-Length`).
 pub const UNKNOWN_SIZE: u64 = u64::MAX;
@@ -465,9 +485,17 @@ struct SharedCtx {
     /// finishes its own chunk claims one and downloads the remainder of
     /// that chunk in parallel with (not instead of) the slow owner.
     rescue: Mutex<Vec<RescueWindow>>,
-    /// Chunk indices already split by rescue (each chunk splits at most once
-    /// to avoid piling extra connections onto the same server).
-    split_chunks: std::sync::Mutex<std::collections::HashSet<usize>>,
+    /// Rescue windows published per chunk so far (bounded multi-split).
+    rescue_budget: Mutex<Vec<u32>>,
+    /// Rescue workers currently running; capped by `rescue_cap` so the
+    /// worst case stays at ~2× the task's connection budget.
+    rescue_active: AtomicU32,
+    /// Gain-verification state (see `rescue_gain_ok`).
+    accel: Mutex<AccelState>,
+    /// Upper bound for concurrently running rescue workers.
+    rescue_cap: u32,
+    /// Output file name for logging (never the URL — it may carry tokens).
+    filename: String,
 }
 
 /// One rescue window: work on chunk `idx` from byte `from` (relative to the
@@ -476,6 +504,26 @@ struct SharedCtx {
 struct RescueWindow {
     idx: usize,
     from: u64,
+}
+
+/// Kill-switch bookkeeping for the rescue gain verification. The publishing
+/// worker only knows the worker count; the ticker (which owns the speed
+/// EMA) converts `pending_arm` into a full baseline on its next tick.
+#[derive(Default)]
+struct AccelState {
+    /// A wave already failed verification: publish no further windows.
+    disabled: bool,
+    /// Worker count at the moment the first window of a wave published.
+    pending_arm: Option<u32>,
+    /// Baseline of the wave currently under verification.
+    armed: Option<AccelBaseline>,
+}
+
+struct AccelBaseline {
+    workers: u32,
+    bytes: u64,
+    bps: f64,
+    at: Instant,
 }
 
 impl SharedCtx {
@@ -488,20 +536,21 @@ impl SharedCtx {
         }
     }
 
-    /// Pop the highest-value rescue window whose region is not fully
-    /// downloaded yet; stale windows (owner caught up past `from`) are
-    /// discarded on the fly.
+    /// Pop the next rescue window. Windows on already-completed chunks are
+    /// discarded. The returned `from` is deliberately NOT validated against
+    /// the live cursor: the owner keeps advancing, so a published window is
+    /// always slightly behind by claim time — the claimer re-bases it
+    /// instead of throwing useful work away.
     fn take_rescue(&self) -> Option<RescueWindow> {
         let chunks = self.chunks.lock().unwrap();
         let mut rescue = self.rescue.lock().unwrap();
-        // Stale cleanup + pick the first window still in front of the cursor.
         while let Some(w) = rescue.first().copied() {
-            let stale = match chunks.get(w.idx) {
-                Some(c) => c.downloaded > w.from,
+            rescue.remove(0);
+            let done = match chunks.get(w.idx) {
+                Some(c) => c.downloaded >= c.len(),
                 None => true,
             };
-            rescue.remove(0);
-            if !stale {
+            if !done {
                 return Some(w);
             }
         }
@@ -511,6 +560,57 @@ impl SharedCtx {
     fn snapshot(&self) -> Vec<ChunkState> {
         self.chunks.lock().unwrap().clone()
     }
+
+    /// True while some chunk still has bytes to fetch.
+    fn has_unfinished(&self) -> bool {
+        self.chunks.lock().unwrap().iter().any(|c| c.downloaded < c.len())
+    }
+
+    fn accel_disabled(&self) -> bool {
+        self.accel.lock().unwrap().disabled
+    }
+
+    /// Publish one rescue window for chunk `idx` if every gate allows it:
+    /// the gain-verification kill-switch, the per-chunk budget, and the
+    /// span floor. `from` should be the shared cursor so the window is not
+    /// born stale. Arms gain verification for the wave on first publish.
+    fn try_publish_rescue(&self, idx: usize, from: u64, span: u64) -> Option<u32> {
+        {
+            let mut accel = self.accel.lock().unwrap();
+            if accel.disabled {
+                return None;
+            }
+            if accel.pending_arm.is_none() && accel.armed.is_none() {
+                accel.pending_arm = Some(self.active_workers.load(Ordering::SeqCst));
+            }
+        }
+        let mut budget = self.rescue_budget.lock().unwrap();
+        if !budget.get(idx).is_some_and(|&n| n < RESCUE_MAX_PER_CHUNK) {
+            return None;
+        }
+        budget[idx] += 1;
+        let wave = budget[idx];
+        drop(budget);
+        self.rescue.lock().unwrap().push(RescueWindow { idx, from });
+        log::info!(
+            "慢段救援：{} 分片 #{idx} 第 {wave} 次切分（自 {from}，剩 {span} B）",
+            self.filename
+        );
+        Some(wave)
+    }
+}
+
+/// Gain-verification verdict: should auto-rescue stay enabled after a wave
+/// was measured `ACCEL_VERIFY_SECS` in? Returns false only when the extra
+/// connections clearly failed to pay for themselves.
+fn rescue_gain_ok(baseline_bps: f64, wave_bps: f64, baseline_workers: u32, wave_workers: u32) -> bool {
+    // No new connections to judge, or no prior movement to compare with.
+    if baseline_workers == 0 || wave_workers <= baseline_workers || baseline_bps <= 0.0 {
+        return true;
+    }
+    let worker_gain = (wave_workers - baseline_workers) as f64 / baseline_workers as f64;
+    let speed_gain = (wave_bps - baseline_bps) / baseline_bps;
+    speed_gain >= ACCEL_GAIN_FACTOR * worker_gain
 }
 
 struct ActiveGuard(Arc<SharedCtx>);
@@ -796,7 +896,14 @@ pub async fn run_download(
             downloaded: AtomicU64::new(chunks.iter().map(|c| c.downloaded).sum()),
             active_workers: AtomicU32::new(0),
             rescue: Mutex::new(Vec::new()),
-            split_chunks: std::sync::Mutex::new(std::collections::HashSet::new()),
+            rescue_budget: Mutex::new(vec![0; chunks.len()]),
+            rescue_active: AtomicU32::new(0),
+            accel: Mutex::new(AccelState::default()),
+            rescue_cap: chunks.len().max(1) as u32,
+            filename: output
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
         });
 
         let ticker = spawn_ticker(
@@ -1035,19 +1142,79 @@ fn spawn_ticker(
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(PROGRESS_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut last_bytes = ctx.downloaded.load(Ordering::Relaxed);
+        // Sum of per-chunk shared cursors — NOT the raw write counter: a
+        // rescue worker and the slow owner may write overlapping bytes, and
+        // counting both would inflate progress (and the gain-verification
+        // baseline) by the duplicated work.
+        let mut last_bytes = ctx.snapshot().iter().map(|c| c.downloaded).sum::<u64>();
         let mut last_t = Instant::now();
+        let mut speed_ema: f64 = 0.0;
         let mut last_save = Instant::now() - META_SAVE_INTERVAL; // save soon
         loop {
             interval.tick().await;
-            let downloaded = ctx.downloaded.load(Ordering::Relaxed);
-            let now = Instant::now();
-            let speed = ((downloaded.saturating_sub(last_bytes)) as f64
-                / now.duration_since(last_t).as_secs_f64().max(1e-9)) as u64;
-            last_bytes = downloaded;
-            last_t = now;
             let chunks_state = ctx.snapshot();
-            let chunks: Vec<ChunkProgress> = chunks_state
+            let downloaded = chunks_state.iter().map(|c| c.downloaded).sum::<u64>();
+            let now = Instant::now();
+        let speed = ((downloaded.saturating_sub(last_bytes)) as f64
+            / now.duration_since(last_t).as_secs_f64().max(1e-9)) as u64;
+        last_bytes = downloaded;
+        last_t = now;
+
+        // EMA of tick speed — the pre-wave baseline for gain verification.
+        speed_ema = if speed_ema <= 0.0 {
+            speed as f64
+        } else {
+            speed_ema * 0.6 + speed as f64 * 0.4
+        };
+
+        // Rescue gain verification (spec 2026-12-13): ACCEL_VERIFY_SECS after
+        // a wave started, its speed gain must reach 0.8 × its worker gain,
+        // otherwise auto-rescue is disabled for the rest of the task — more
+        // connections into a saturated pipe only add load.
+        {
+            let mut accel = ctx.accel.lock().unwrap();
+            if !accel.disabled {
+                // Measure an armed wave whose verification window elapsed.
+                // Copy the baseline out first so the borrow ends before any
+                // mutation below.
+                let measured: Option<(u32, f64, u32, f64)> = match &accel.armed {
+                    Some(base)
+                        if now.duration_since(base.at).as_secs_f64()
+                            >= ACCEL_VERIFY_SECS as f64 =>
+                    {
+                        let workers_now = ctx.active_workers.load(Ordering::Relaxed);
+                        let elapsed = now.duration_since(base.at).as_secs_f64().max(1e-6);
+                        let wave_bps = downloaded.saturating_sub(base.bytes) as f64 / elapsed;
+                        Some((base.workers, base.bps, workers_now, wave_bps))
+                    }
+                    _ => None,
+                };
+                if let Some((base_workers, base_bps, workers_now, wave_bps)) = measured {
+                    if !rescue_gain_ok(base_bps, wave_bps, base_workers, workers_now) {
+                        accel.disabled = true;
+                        log::info!(
+                            "慢段救援：{} 加速收益不足（连接 {:+.0}%，速度 {:+.0}%），本任务停发新救援窗口",
+                            ctx.filename,
+                            (workers_now as f64 - base_workers as f64) / base_workers as f64
+                                * 100.0,
+                            (wave_bps - base_bps) / base_bps * 100.0
+                        );
+                    }
+                    accel.armed = None; // re-arm when the next wave publishes
+                } else if accel.armed.is_none() {
+                    if let Some(workers) = accel.pending_arm.take() {
+                        accel.armed = Some(AccelBaseline {
+                            workers,
+                            bytes: downloaded,
+                            bps: speed_ema,
+                            at: now,
+                        });
+                    }
+                }
+            }
+        }
+
+        let chunks: Vec<ChunkProgress> = chunks_state
                 .iter()
                 .enumerate()
                 .map(|(i, c)| ChunkProgress {
@@ -1184,7 +1351,11 @@ async fn stream_without_length(
 // ------------------------------------------------------------- worker ------
 
 /// A worker that finishes its own chunk claims pending rescue windows:
-/// the tail of a slow chunk, downloaded in parallel with its owner.
+/// the tail of a slow chunk, downloaded in parallel with its owner. A
+/// rescue connection that fails does NOT fail the task — the slow owner
+/// still covers the same span (shared-cursor semantics), so the window is
+/// simply released and the worker moves on. Owners stay authoritative:
+/// only an owner failure fails the task.
 async fn run_chunk_worker(
     idx: usize,
     client: Client,
@@ -1198,18 +1369,69 @@ async fn run_chunk_worker(
 ) -> Result<()> {
     loop {
         run_one_chunk(idx, &client, &opts, &output, &throttle, &cancel, &ctx, &validator, slow_rescue).await?;
-        // Slow-segment rescue: finished early → help the laggards.
         if !slow_rescue {
             return Ok(());
         }
-        let Some(w) = ctx.take_rescue() else { return Ok(()) };
-        // Recurse-by-loop: the rescue target becomes this worker's chunk;
-        // the shared-cursor (max) semantics make the race with the slow
-        // owner safe — duplicate bytes are simply overwritten identically.
-        run_one_chunk_from(
-            w.idx, w.from, &client, &opts, &output, &throttle, &cancel, &ctx, &validator, false,
+        // Global cap: rescue workers never exceed the task's connection
+        // budget, so worst-case connections stay at ~2× threads.
+        if ctx.rescue_active.load(Ordering::SeqCst) >= ctx.rescue_cap {
+            return Ok(());
+        }
+        // Slow owners publish windows seconds AFTER the fast chunks
+        // finished, so a free worker must WAIT for a window instead of
+        // exiting — otherwise late windows are never claimed. Light
+        // polling while any chunk is unfinished; task completion and the
+        // gain-verification kill-switch both release the idlers.
+        let w = loop {
+            if let Some(w) = ctx.take_rescue() {
+                break w;
+            }
+            if !ctx.has_unfinished() {
+                return Ok(());
+            }
+            if ctx.accel_disabled() && ctx.rescue.lock().unwrap().is_empty() {
+                return Ok(());
+            }
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        };
+        // Re-base the window on the live shared cursor: the slow owner kept
+        // advancing while the window sat in the queue, so the published
+        // `from` is stale — start where the bytes actually are.
+        let from = {
+            let chunks = ctx.chunks.lock().unwrap();
+            chunks
+                .get(w.idx)
+                .map(|c| w.from.max(c.downloaded))
+                .unwrap_or(w.from)
+        };
+        ctx.rescue_active.fetch_add(1, Ordering::SeqCst);
+        let r = run_one_chunk_from(
+            w.idx, from, &client, &opts, &output, &throttle, &cancel, &ctx, &validator,
+            false, // rescue workers never publish further windows
+            true,  // rescue mode: zero-byte failures are absorbed quietly
         )
-        .await?;
+        .await;
+        ctx.rescue_active.fetch_sub(1, Ordering::SeqCst);
+        match r {
+            Ok(_) => continue, // window finished → maybe claim another
+            Err(Error::Cancelled) | Err(Error::ResourceChanged) => {
+                return r.map(|_| ())
+            }
+            Err(e) => {
+                // Absorb: the owner keeps downloading the same span; a
+                // rescue connection being refused/limited by the server
+                // must not fail (or even slow) the whole task.
+                log::warn!(
+                    "慢段救援：{} 分片 #{} 救援连接失败（{e}），交还原连接继续",
+                    ctx.filename,
+                    w.idx
+                );
+                continue;
+            }
+        }
     }
 }
 
@@ -1227,7 +1449,7 @@ async fn run_one_chunk(
     slow_rescue: bool,
 ) -> Result<bool> {
     let downloaded = { ctx.chunks.lock().unwrap()[idx].downloaded };
-    run_one_chunk_from(idx, downloaded, client, opts, output, throttle, cancel, ctx, validator, slow_rescue).await
+    run_one_chunk_from(idx, downloaded, client, opts, output, throttle, cancel, ctx, validator, slow_rescue, false).await
 }
 
 /// Download part of chunk `idx` starting at byte `from` (relative to the
@@ -1236,6 +1458,11 @@ async fn run_one_chunk(
 /// a rescue worker and the slow owner advance it independently; whichever
 /// pulls ahead writes real bytes, the laggard's writes land on identical
 /// content behind the cursor and are simply redundant — not harmful.
+///
+/// `publish` marks the initial owner (it may publish rescue windows);
+/// `rescue_mode` marks a rescue connection: a failure before any byte of
+/// this window arrived is absorbed quietly (the owner still covers the
+/// span) instead of burning retries or failing the task.
 async fn run_one_chunk_from(
     idx: usize,
     from: u64,
@@ -1246,12 +1473,14 @@ async fn run_one_chunk_from(
     cancel: &CancelToken,
     ctx: &Arc<SharedCtx>,
     validator: &Option<String>,
-    slow_rescue: bool,
+    publish: bool,
+    rescue_mode: bool,
 ) -> Result<bool> {
     let _guard = ActiveGuard(Arc::clone(ctx));
     let chunk = { ctx.chunks.lock().unwrap()[idx].clone() };
     let chunk_len = chunk.len();
     let mut downloaded = from.min(chunk_len);
+    let entry_pos = downloaded;
     if downloaded >= chunk_len {
         return Ok(false);
     }
@@ -1263,16 +1492,22 @@ async fn run_one_chunk_from(
     let mut retries = 0u32;
     let mut backoff = BACKOFF_START;
 
-    // Slow-segment detection: an EMA of this chunk's instantaneous speed,
-    // compared against a conservative absolute baseline. Only the *owner*
-    // (from == its own cursor at entry, i.e. `slow_rescue` armed) publishes
-    // rescue windows, and each chunk is split at most once.
+    // Slow-segment detection: a time-windowed EMA of this chunk's speed,
+    // compared against a conservative absolute baseline. Per-buffer
+    // rates are spike-prone (TCP coalescing delivers several server ticks
+    // in one read, and one spike used to reset the slow detector), so
+    // samples aggregate over a window first. Only the *owner* publishes
+    // rescue windows; it may publish repeatedly (bounded by
+    // RESCUE_MAX_PER_CHUNK / RESCUE_MIN_SPAN) as long as the tail keeps
+    // crawling — a rescue is not a one-shot.
     const RESCUE_MIN_SPEED: f64 = 256.0 * 1024.0; // bps floor
     const RESCUE_SECONDS: u64 = 5;
+    const SAMPLE_WINDOW: Duration = Duration::from_millis(500);
     let mut ema_bps: f64 = 0.0;
     let mut slow_since: Option<Instant> = None;
-    let mut published = !slow_rescue;
-    let mut last_sample = Instant::now();
+    let mut published_at: Option<Instant> = None;
+    let mut sample_bytes: u64 = 0;
+    let mut window_start = Instant::now();
 
     while downloaded < chunk_len {
         if cancel.is_cancelled() {
@@ -1291,6 +1526,11 @@ async fn run_one_chunk_from(
         let resp = match req.send().await {
             Ok(resp) => resp,
             Err(e) => {
+                // Rescue mode, zero bytes: the server refuses this fresh
+                // connection — release the window, the owner keeps going.
+                if rescue_mode && downloaded == entry_pos {
+                    return Ok(false);
+                }
                 retries += 1;
                 if retries > opts.max_retries {
                     return Err(e.into());
@@ -1319,6 +1559,9 @@ async fn run_one_chunk_from(
                 )));
             }
             s if s.is_server_error() => {
+                if rescue_mode && downloaded == entry_pos {
+                    return Ok(false);
+                }
                 retries += 1;
                 if retries > opts.max_retries {
                     return Err(resp.error_for_status().unwrap_err().into());
@@ -1328,6 +1571,9 @@ async fn run_one_chunk_from(
                 continue;
             }
             s => {
+                if rescue_mode && downloaded == entry_pos {
+                    return Ok(false);
+                }
                 return Err(Error::Other(anyhow::anyhow!(
                     "unexpected status {s} for range request"
                 )));
@@ -1341,6 +1587,9 @@ async fn run_one_chunk_from(
             match stream.next().await {
                 None => break,
                 Some(Err(e)) => {
+                    if rescue_mode && downloaded == entry_pos {
+                        return Ok(false);
+                    }
                     retries += 1;
                     if retries > opts.max_retries {
                         return Err(e.into());
@@ -1373,26 +1622,37 @@ async fn run_one_chunk_from(
                     ctx.update_chunk(idx, downloaded);
                     ctx.downloaded.fetch_add(buf.len() as u64, Ordering::Relaxed);
 
-                    // Slow-own detection & rescue publication (owner only,
-                    // once per chunk, only while meaningfully behind).
-                    if !published && chunk_len - downloaded > 64 * 1024 {
+                    // Slow-owner detection & rescue publication. The
+                    // owner may publish repeatedly (bounded by budget and
+                    // the span floor) while its tail keeps crawling.
+                    let republish_ok = published_at
+                        .map(|t| Instant::now().duration_since(t).as_secs() >= RESCUE_REPUBLISH_SECS)
+                        .unwrap_or(true);
+                    if publish && republish_ok && chunk_len - downloaded > RESCUE_MIN_SPAN {
                         let now = Instant::now();
-                        let dt = now.duration_since(last_sample).as_secs_f64().max(1e-3);
-                        let inst = buf.len() as f64 / dt;
-                        last_sample = now;
-                        ema_bps = if ema_bps <= 0.0 { inst } else { ema_bps * 0.8 + inst * 0.2 };
-                        if ema_bps < RESCUE_MIN_SPEED {
-                            slow_since.get_or_insert(now);
-                        } else {
-                            slow_since = None;
+                        sample_bytes += buf.len() as u64;
+                        if now.duration_since(window_start) >= SAMPLE_WINDOW {
+                            let dt = now.duration_since(window_start).as_secs_f64().max(1e-3);
+                            let inst = sample_bytes as f64 / dt;
+                            sample_bytes = 0;
+                            window_start = now;
+                            ema_bps = if ema_bps <= 0.0 { inst } else { ema_bps * 0.8 + inst * 0.2 };
+                            if ema_bps < RESCUE_MIN_SPEED {
+                                slow_since.get_or_insert(now);
+                            } else {
+                                slow_since = None;
+                            }
                         }
                         if slow_since.is_some_and(|t| now.duration_since(t).as_secs() >= RESCUE_SECONDS) {
-                            let already = ctx.split_chunks.lock().unwrap().contains(&idx);
-                            if !already {
-                                ctx.split_chunks.lock().unwrap().insert(idx);
-                                ctx.rescue.lock().unwrap().push(RescueWindow { idx, from: downloaded });
+                            slow_since = None; // re-arm for a possible re-publish
+                            // Publish from the SHARED cursor (max), not the
+                            // owner's local one — another rescuer may be
+                            // ahead and a stale window would be discarded.
+                            let shared = { ctx.chunks.lock().unwrap()[idx].downloaded };
+                            let span = chunk_len.saturating_sub(shared);
+                            if ctx.try_publish_rescue(idx, shared, span).is_some() {
+                                published_at = Some(now);
                             }
-                            published = true; // once per chunk, regardless
                         }
                     }
                 }
@@ -1400,6 +1660,9 @@ async fn run_one_chunk_from(
         }
 
         if downloaded < chunk_len {
+            if rescue_mode && downloaded == entry_pos {
+                return Ok(false);
+            }
             // Body ended early (truncated server response) — retry.
             retries += 1;
             if retries > opts.max_retries {
@@ -1449,5 +1712,28 @@ mod tests {
         assert!(!t.is_cancelled());
         t.cancel();
         assert!(t.is_cancelled());
+    }
+
+    /// Gain-verification math (spec 2026-12-13): a rescue wave must convert
+    /// its extra connections into ≥ 0.8× proportional speed, else the
+    /// auto-rescue kill-switch fires.
+    #[test]
+    fn rescue_gain_verdict_math() {
+        // +100% workers paid off with +90% speed → keep.
+        assert!(rescue_gain_ok(100.0, 190.0, 2, 4));
+        // +100% workers but only +50% speed → disable.
+        assert!(!rescue_gain_ok(100.0, 150.0, 2, 4));
+        // Boundary: exactly 0.8 × worker gain stays enabled.
+        assert!(rescue_gain_ok(100.0, 180.0, 2, 4));
+        // Smaller proportional worker gain needs proportionally less speed.
+        assert!(rescue_gain_ok(100.0, 145.0, 4, 5)); // +25% workers → ≥ +20% speed
+        assert!(!rescue_gain_ok(100.0, 115.0, 4, 5));
+        // No new connections to judge → keep.
+        assert!(rescue_gain_ok(100.0, 90.0, 4, 4));
+        assert!(rescue_gain_ok(100.0, 90.0, 4, 3));
+        // Zero baseline (nothing moved before) → cannot judge → keep.
+        assert!(rescue_gain_ok(0.0, 50.0, 1, 2));
+        // Speed DROPPED despite more workers → disable.
+        assert!(!rescue_gain_ok(100.0, 100.0, 2, 6));
     }
 }

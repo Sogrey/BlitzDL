@@ -12,6 +12,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -353,6 +354,238 @@ async fn slow_segment_rescue_cuts_wall_time() {
     // connections (each new connection re-pays the drip budget, but only
     // for what it actually needs). Generous bound: well under unrescued.
     assert!(elapsed < Duration::from_secs(90), "rescue too slow: {elapsed:?}");
+    let _ = std::fs::remove_file(&out);
+}
+
+/// A range server with a *byte-region* throttle: every connection crawls
+/// while serving bytes below `slow_below` (a CDN throttling a whole region,
+/// not per connection) and bursts above it. Optionally it refuses rescue
+/// connections outright — identified by a range start strictly inside the
+/// slow zone (0 is the probe and the chunk owner; a rescuer always asks
+/// from a cursor > 0 inside the zone). Drip is batched per tick so
+/// Windows timer granularity cannot distort the rate.
+struct RangeSlowServer {
+    base: String,
+    zone_hits: Arc<AtomicUsize>,
+    refused: Arc<AtomicUsize>,
+    _handle: std::thread::JoinHandle<()>,
+}
+
+struct RangeSlowState {
+    data: Vec<u8>,
+    slow_below: usize,
+    bps: f64,
+    /// Refuse rescue connections (range start inside the zone, > 0).
+    refuse_rescuers: bool,
+    zone_hits: Arc<AtomicUsize>,
+    refused: Arc<AtomicUsize>,
+}
+
+impl RangeSlowServer {
+    fn new(
+        data: Vec<u8>,
+        slow_below: usize,
+        bps: f64,
+        refuse_rescuers: bool,
+    ) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let zone_hits = Arc::new(AtomicUsize::new(0));
+        let refused = Arc::new(AtomicUsize::new(0));
+        let state = Arc::new(RangeSlowState {
+            data,
+            slow_below,
+            bps,
+            refuse_rescuers,
+            zone_hits: zone_hits.clone(),
+            refused: refused.clone(),
+        });
+        let st = state.clone();
+        let handle = std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let st = st.clone();
+                std::thread::spawn(move || serve_range_slow(conn, &st));
+            }
+        });
+        Self {
+            base: format!("http://{addr}/file.bin"),
+            zone_hits,
+            refused,
+            _handle: handle,
+        }
+    }
+}
+
+fn serve_range_slow(mut stream: TcpStream, st: &RangeSlowState) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).is_err() {
+        return;
+    }
+    let mut range: Option<(u64, u64)> = None;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        if line.trim_end().is_empty() {
+            break;
+        }
+        let lower = line.to_ascii_lowercase();
+        if let Some(v) = lower.strip_prefix("range: bytes=") {
+            let v = v.trim();
+            if let Some((a, b)) = v.split_once('-') {
+                range = Some((
+                    a.trim().parse().unwrap_or(0),
+                    b.trim().parse().unwrap_or(st.data.len() as u64 - 1),
+                ));
+            }
+        }
+    }
+    _ = request_line;
+
+    let (start, end) = range.unwrap_or((0, st.data.len() as u64 - 1));
+    let start = start as usize;
+    let end = (end as usize + 1).min(st.data.len());
+    if start >= st.data.len() {
+        let mut stream = stream;
+        let _ = stream.write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    }
+    // A rescuer always asks from a cursor strictly inside the zone; the
+    // probe (bytes=0-0) and the chunk owner (start 0) are the originals.
+    if st.refuse_rescuers && start > 0 && start < st.slow_below {
+        st.refused.fetch_add(1, Ordering::SeqCst);
+        let mut stream = stream;
+        let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    }
+    if start < st.slow_below {
+        st.zone_hits.fetch_add(1, Ordering::SeqCst);
+    }
+
+    let body = &st.data[start..end];
+    let head = format!(
+        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+        body.len(), start, end - 1, st.data.len()
+    );
+    let mut stream = stream;
+    let _ = stream.write_all(head.as_bytes());
+    // Crawl the in-zone portion in ~10 ms batches; everything above the
+    // zone bursts. NB: for a request entirely above the zone (start ≥
+    // slow_below) the whole body is the burst portion.
+    let zone_end = st.slow_below.min(end);
+    if start < zone_end {
+        let zone = &st.data[start..zone_end];
+        let per_tick = ((st.bps * 0.01).ceil() as usize).max(1);
+        let mut i = 0;
+        while i < zone.len() {
+            let n = per_tick.min(zone.len() - i);
+            if stream.write_all(&zone[i..i + n]).is_err() {
+                return;
+            }
+            i += n;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let burst_start = start.max(zone_end);
+    if burst_start < end {
+        let _ = stream.write_all(&st.data[burst_start..end]);
+    }
+    let _ = stream.flush();
+}
+
+/// Whole-region fair throttle: a rescue connection crawls exactly like the
+/// slow owner, so the first wave cannot pay for its extra connection. The
+/// gain verification must judge it ineffective and stop publishing further
+/// windows — the zone stays at probe + owner + one rescuer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn rescue_gain_verification_disables_useless_waves() {
+    // 4 MiB / 4 threads → 1 MiB chunks; bytes below 1 MiB crawl at 64 KB/s
+    // for EVERY connection. The chunk-0 owner publishes at ~5.5 s; the single
+    // rescuer adds no real throughput (shared-cursor race at equal speed),
+    // so verification at ~10.6 s must disable auto-rescue before the 6 s
+    // republish cooldown opens the next wave.
+    let data: Vec<u8> = pattern_data(4 * 1024 * 1024);
+    let server = RangeSlowServer::new(data.clone(), 1024 * 1024, 64.0 * 1024.0, false);
+
+    let out = temp_file("fair-throttle.bin");
+    let _ = std::fs::remove_file(blitzdl_core::meta::TaskMeta::sidecar_for(&out));
+    let mut opts = DownloadOptions::new(&server.base, &out).unwrap();
+    opts.threads = 4;
+    opts.max_retries = 3;
+    opts.min_chunk_size = 1024 * 1024;
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let start = std::time::Instant::now();
+    let outcome = run_download(&opts, tx, CancelToken::new()).await.unwrap();
+    let elapsed = start.elapsed();
+
+    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+    let got = std::fs::read(&out).unwrap();
+    if got != data {
+        let first = got.iter().zip(data.iter()).position(|(a, b)| a != b);
+        let zeros = got.iter().filter(|&&b| b == 0).count();
+        panic!(
+            "fair-throttle content mismatch: got.len()={} data.len()={} first_diff={:?} zeros={}",
+            got.len(),
+            data.len(),
+            first,
+            zeros
+        );
+    }
+    // More waves would mean the kill-switch failed to fire.
+    let hits = server.zone_hits.load(Ordering::SeqCst);
+    assert_eq!(hits, 3, "useless rescue waves must stop after verification, got {hits}");
+    assert!(elapsed < Duration::from_secs(60), "too slow: {elapsed:?}");
+    let _ = std::fs::remove_file(&out);
+}
+
+/// A server that refuses new rescue connections (503, models per-connection
+/// admission limits): the zero-byte failure must be ABSORBED — the window
+/// is released, the owner keeps crawling — and the owner may publish again
+/// (bounded), so a later wave still gets its chance. The task must
+/// complete byte-exact instead of failing on the refused rescue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn refused_rescue_connections_are_absorbed_not_fatal() {
+    // 6 MiB / 4 threads → 1.5 MiB chunks; zone below 1.5 MiB crawls at
+    // 64 KB/s and refuses range starts strictly inside it (rescuers).
+    let data: Vec<u8> = pattern_data(6 * 1024 * 1024);
+    let server = RangeSlowServer::new(data.clone(), 1536 * 1024, 64.0 * 1024.0, true);
+
+    let out = temp_file("refused-rescue.bin");
+    let _ = std::fs::remove_file(blitzdl_core::meta::TaskMeta::sidecar_for(&out));
+    let mut opts = DownloadOptions::new(&server.base, &out).unwrap();
+    opts.threads = 4;
+    opts.max_retries = 3;
+    opts.min_chunk_size = 1024 * 1024;
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let start = std::time::Instant::now();
+    let outcome = run_download(&opts, tx, CancelToken::new()).await.unwrap();
+    let elapsed = start.elapsed();
+
+    // The pre-upgrade behaviour failed the whole task here: a refused
+    // rescue burned its retry budget and propagated a hard error.
+    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+    let got = std::fs::read(&out).unwrap();
+    if got != data {
+        let first = got.iter().zip(data.iter()).position(|(a, b)| a != b);
+        let zeros = got.iter().filter(|&&b| b == 0).count();
+        panic!(
+            "refused-rescue content mismatch: got.len()={} data.len()={} first_diff={:?} zeros={}",
+            got.len(),
+            data.len(),
+            first,
+            zeros
+        );
+    }
+    let refused = server.refused.load(Ordering::SeqCst);
+    assert!(
+        (1..=3).contains(&refused),
+        "expected 1-3 refused rescue waves (budget/republish), got {refused}"
+    );
+    assert!(elapsed < Duration::from_secs(90), "too slow: {elapsed:?}");
     let _ = std::fs::remove_file(&out);
 }
 
