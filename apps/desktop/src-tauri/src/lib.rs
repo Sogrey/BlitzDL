@@ -920,12 +920,35 @@ pub fn run() -> Result<()> {
                                     info.filename,
                                     util::fmt_bytes(info.downloaded)
                                 ),
-                                TaskStatus::Failed => log::error!(
-                                    "任务失败 #{} {}：{}",
-                                    info.id,
-                                    info.filename,
-                                    info.error.as_deref().unwrap_or("未知错误")
-                                ),
+                                TaskStatus::Failed => {
+                                    // One-line diagnostic summary: retry
+                                    // budget burned and rescue activity —
+                                    // answers "why did it fail" in the log.
+                                    let mut diag: Vec<String> = Vec::new();
+                                    if info.retries > 0 {
+                                        diag.push(format!("重试 {} 次", info.retries));
+                                    }
+                                    if info.rescue_published > 0 {
+                                        diag.push(format!(
+                                            "救援命中 {}/{}",
+                                            info.rescue_hits, info.rescue_published
+                                        ));
+                                    }
+                                    if info.accel_disabled {
+                                        diag.push("加速判定未达标".into());
+                                    }
+                                    let suffix = if diag.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!("（{}）", diag.join("，"))
+                                    };
+                                    log::error!(
+                                        "任务失败 #{} {}：{}{suffix}",
+                                        info.id,
+                                        info.filename,
+                                        info.error.as_deref().unwrap_or("未知错误")
+                                    );
+                                }
                                 TaskStatus::Paused => log::info!(
                                     "任务暂停 #{} {} ({}/{})",
                                     info.id,

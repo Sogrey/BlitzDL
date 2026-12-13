@@ -227,6 +227,32 @@ const active = computed(
     props.task.status === "resolving" ||
     props.task.status === "verifying",
 );
+/** Engine diagnostics line: retry budget, rescue activity, accel verdict.
+ * Rendered only when something actually happened this run — all-zero
+ * counters stay hidden so quiet tasks stay quiet. Snapshots written before
+ * these fields existed restore without them (undefined → treated as 0). */
+const diag = computed<string | null>(() => {
+  const parts: string[] = [];
+  const retries = props.task.retries ?? 0;
+  const published = props.task.rescuePublished ?? 0;
+  const hits = props.task.rescueHits ?? 0;
+  if (retries > 0) parts.push(t("task.statRetries", { n: retries }));
+  if (published > 0) parts.push(t("task.statRescue", { hits, published }));
+  if (props.task.accelDisabled) parts.push(t("task.statAccelOff"));
+  return parts.length > 0 ? parts.join(" · ") : null;
+});
+/** Tooltip explaining what the numbers mean, so the terse chips above
+ * never read as gibberish to a first-time user. */
+const diagTitle = computed<string | undefined>(() =>
+  diag.value
+    ? t("task.diagTitle", {
+        retries: props.task.retries ?? 0,
+        hits: props.task.rescueHits ?? 0,
+        published: props.task.rescuePublished ?? 0,
+        accel: props.task.accelDisabled ? t("task.diagAccelOff") : t("task.diagAccelOn"),
+      })
+    : undefined,
+);
 /** Per-segment state, display-independent (CSS classes + i18n keys). */
 type SegState = "done" | "downloading" | "waiting" | "paused" | "verifying" | "queued";
 function segState(c: ChunkProgress): SegState {
@@ -479,6 +505,7 @@ function onRemoveMenuLeave(): void {
         <span v-if="task.status === 'downloading' && !unknown" class="mono dim">
           {{ t("task.eta", { eta: fmtEta(task.downloaded, task.total, task.speedBps) }) }}
         </span>
+        <span v-if="diag" class="mono dim diag" :title="diagTitle">{{ diag }}</span>
         <span class="grow" />
         <span v-if="hasSegments" class="seg-pct mono">{{ unknown && !segMode ? "" : pct.toFixed(1) + "%" }}</span>
       </div>

@@ -163,6 +163,46 @@ describe("TaskCard — progress display", () => {
   });
 });
 
+describe("TaskCard — engine diagnostics line", () => {
+  it("stays hidden when nothing happened (counters zero or absent)", () => {
+    // The default task() helper omits the fields entirely — snapshots
+    // written before the diagnostics existed restore exactly like this.
+    const w = mountCard(task());
+    expect(w.find(".diag").exists()).toBe(false);
+    const zeroed = mountCard(
+      task({ retries: 0, rescuePublished: 0, rescueHits: 0, accelDisabled: false }),
+    );
+    expect(zeroed.find(".diag").exists()).toBe(false);
+  });
+
+  it("renders retries / rescue / accel-off chips when counters are non-zero", () => {
+    const w = mountCard(
+      task({ retries: 3, rescuePublished: 5, rescueHits: 2, accelDisabled: true }),
+    );
+    expect(w.find(".diag").text()).toBe("重试 3 · 救援 2/5 · 加速已停");
+    expect(w.find(".diag").attributes("title")).toContain("重试 3 次");
+    expect(w.find(".diag").attributes("title")).toContain("命中 2 个");
+  });
+
+  it("failed tasks keep the diagnostics (explains why it failed)", () => {
+    const w = mountCard(task({ status: "failed", retries: 4, error: "HTTP 500" }));
+    expect(w.find(".diag").text()).toBe("重试 4");
+  });
+
+  it("accelDisabled alone still shows its chip", () => {
+    const w = mountCard(task({ accelDisabled: true }));
+    expect(w.find(".diag").text()).toBe("加速已停");
+  });
+
+  it("switches the diagnostics with the UI language", () => {
+    const w = mountCard(
+      task({ retries: 1, rescuePublished: 2, rescueHits: 1 }),
+      "en-US",
+    );
+    expect(w.find(".diag").text()).toBe("Retries 1 · Rescue 1/2");
+  });
+});
+
 describe("TaskCard — completed file actions", () => {
   const done = () => task({ status: "completed", chunks: [] });
 

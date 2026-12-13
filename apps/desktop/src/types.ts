@@ -38,6 +38,15 @@ export interface TaskInfo {
   chunks: ChunkProgress[];
   /** True when chunks are HLS segments (one unit each), not byte ranges. */
   segmentMode: boolean;
+  /** Engine diagnostics for the current run. Optional: snapshots written
+   *  before these fields existed restore without them (undefined → 0). */
+  retries?: number;
+  /** Rescue windows published (slow-chunk re-splits offered to workers). */
+  rescuePublished?: number;
+  /** Rescue windows a worker claimed and streamed to completion. */
+  rescueHits?: number;
+  /** Gain verification failed — auto-rescue disabled for this task. */
+  accelDisabled?: boolean;
 }
 
 /** Resumable entry from `scan_resumables`. */

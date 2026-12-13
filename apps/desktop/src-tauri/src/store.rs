@@ -314,6 +314,10 @@ mod tests {
             finished_at: None,
             chunks: vec![],
             segment_mode: false,
+            retries: 0,
+            rescue_published: 0,
+            rescue_hits: 0,
+            accel_disabled: false,
         }
     }
 
@@ -394,5 +398,38 @@ mod tests {
         let store = TaskStore::load(path.clone());
         assert!(store.records().is_empty());
         assert!(PathBuf::from(path.with_extension("json.corrupt")).exists());
+    }
+
+    /// Snapshots written before the diagnostics fields existed must keep
+    /// loading — `#[serde(default)]` backfills zeros, never an error.
+    #[test]
+    fn old_snapshot_without_stats_loads_with_defaults() {
+        let path = temp_path("oldstats");
+        let store = TaskStore::load(path.clone());
+        store.upsert(info(3, TaskStatus::Paused), None);
+        store.flush().unwrap();
+
+        // Strip the diagnostics fields, simulating a pre-v0.3.15 snapshot.
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        for task in v["tasks"].as_array_mut().unwrap() {
+            let info = &mut task["info"];
+            if let Some(obj) = info.as_object_mut() {
+                assert!(obj.remove("retries").is_some());
+                assert!(obj.remove("rescuePublished").is_some());
+                assert!(obj.remove("rescueHits").is_some());
+                assert!(obj.remove("accelDisabled").is_some());
+            }
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+
+        let reloaded = TaskStore::load(path);
+        let records = reloaded.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].0.id, 3);
+        assert_eq!(records[0].0.retries, 0);
+        assert_eq!(records[0].0.rescue_published, 0);
+        assert_eq!(records[0].0.rescue_hits, 0);
+        assert!(!records[0].0.accel_disabled);
     }
 }
