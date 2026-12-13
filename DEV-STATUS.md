@@ -9,7 +9,7 @@
 | 技术栈 | Rust（core/CLI）+ Tauri 2 + Vue3/TS/Vite + MV3 浏览器扩展 |
 | 仓库 | `F:\github\sogrey\blitzdl`，远端 `git@github.com:Sogrey/BlitzDL.git`（SSH 推送，gh CLI 不可用，CI 用 REST API 轮询） |
 | 当前版本 | **v0.3.14**（tag 已推，Release 16 资产，latest.json 三平台签名，含 gh-pages 扩展同步 b5f2e53） |
-| 测试水位 | **Rust 77 例 + 前端 113 例全绿**（2026-12-13：失败可观测性 +7，救援发布闸门 +1，重复 URL 检测前端 +6）；CI 4 个 job（Test×3 平台 + Frontend） |
+| 测试水位 | **Rust 77 例 + 前端 114 例全绿**（2026-12-13：失败可观测性 +7，救援发布闸门 +1，重复 URL 检测前端 +6，重新下载置灰修复 +1）；CI 4 个 job（Test×3 平台 + Frontend） |
 | 已装体验证 | 本机 `F:\AI\BlitzDL` 已升至 **0.3.14**（真机 OTA 0.3.13→0.3.14 验证通过：UIA 点版本号→下载并安装→NSIS 静默安装→自动拉起，界面显示 v0.3.14；0.3.13 为用户手动 NSIS 安装） |
 | 本期进度 | **「失败可观测性」+「重复 URL 检测」已完成并推送**（main 与远端同步，待 v0.3.15 发版）；顺带修复增益验证从未触发的存量缺陷（f571bec）；一期剩余：换源续传 relink、保留 mtime + cf-mitigated（用户已定落后期排期）；上期「救援策略升级+重新下载」已随 v0.3.14 发版 |
 | 中期待办 | Edge 商店上架、Windows Authenticode 证书（均为用户决策项） |
@@ -84,7 +84,7 @@ cargo check --workspace                      # Rust 编译
 cargo test --workspace                       # Rust 77 例
 cd apps\desktop
 pnpm exec vue-tsc --noEmit                   # 前端类型
-pnpm test                                    # 前端 113 例（Vitest）
+pnpm test                                    # 前端 114 例（Vitest）
 pnpm build                                   # 构建（含类型检查）
 pnpm tauri dev                               # 本地起桌面端（单实例：先关已装版本）
 pnpm tauri build --bundles nsis              # 本地产安装包（需签名 env，见发版 SOP）
@@ -223,6 +223,11 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
     `try_publish_rescue` 在 `pending_arm`/`armed` 期间一律拒发，一波出结论再发下一波，冷却退化为纯节奏参数。
     另：GitHub job 日志需鉴权才能取，匿名只能看注解/产物；CI 失败时必须自动注解失败用例名并上传日志，
     否则只能靠猜（v0.3.14 窗口期 macOS 连续 3 次失败就吃了这个亏）。
+18. **“只探一次/只加不清”的会话缓存，遇“任务能回到同一状态”的流程必然过期**：完成态文件存在性
+    探测每会话每任务只跑一次，`missingFiles` 只加不清——文件被外部删除后即使重新下载成功，
+    打开/所在文件夹/另存为仍置灰（tooltip 仍是“文件已不存在”）。修复：标记 missing 的 id 在
+    任务再次进入完成态时重探，确认存在即从集合移除；watch 改按 id:status 对触发。教训：
+    **会话级缓存的生命周期必须覆盖状态机里所有能回到原状态的路径，或干脆以“可逆事件”为准重算。**
 
 ## 后续计划（按优先级，含 2026-12-13 竞品调研产出排期）
 
@@ -268,6 +273,13 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
 | 校验算法扩展 | "给定 hash 反查算法"的体验点 | — | 行为通用 |
 
 > 判断口径：**"能不能抄"取决于上游许可，不取决于"改动多少"**。GPL 项目一律只提炼规格；MIT/Apache 项目才允许参考代码，且必须保留声明。拿不准时先问用户。
+
+> 已完成（2026-12-13）：**重新下载后置灰的文件操作按钮不恢复（用户真机反馈，待随 v0.3.15 发版）**。
+> 根因：App.vue 的文件存在性探测每会话每任务只探一次，且 `missingFiles` 只加不清——文件被外部删除
+> 后即使重新下载成功回到完成态，探测不再运行，打开/所在文件夹/另存为一直置灰。
+> 修复：标记 missing 的 id 在任务再次进入完成态时重探（确认存在即移除），watch 改按 id:status
+> 对触发；仅“确认存在”视为稳定答案缓存。新增 App 级回归测试 1 例（模拟 missing→重下→恢复）。
+> 前端 113→114，vue-tsc 零错误。临时规避：重启应用（探测会重新跑）。
 
 > 已完成（2026-12-13）：**CI 可诊断性 + 救援发布闸门（待随 v0.3.15 发版）**。ci.yml 的测试步骤改为
 > `tee cargo-test.log`（`set -o pipefail` 保持失败红灯）；失败时新增两步：解析 libtest 的 `failures:`
