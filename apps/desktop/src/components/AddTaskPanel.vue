@@ -3,6 +3,9 @@ import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { statusKey } from "../lib/format";
+import { isTerminal } from "../types";
+import type { TaskInfo } from "../types";
 
 
 const props = withDefaults(
@@ -15,7 +18,11 @@ const props = withDefaults(
   }>(),
   { initialUrl: "", queueLabel: "" },
 );
-const emit = defineEmits<{ (e: "close"): void; (e: "added"): void }>();
+const emit = defineEmits<{
+  (e: "close"): void;
+  (e: "added"): void;
+  (e: "locate", id: number): void;
+}>();
 
 const { t } = useI18n();
 
@@ -36,6 +43,47 @@ const error = ref("");
 /** Whether the user has manually edited the filename field. */
 const filenameTouched = ref(false);
 const picking = ref(false);
+
+/** History duplicate hit (exact URL match), shown as a confirm bar before
+ * a second task for the same download is created (user spec 2026-12-13). */
+const duplicate = ref<{ task: TaskInfo; fileExists: boolean | null } | null>(null);
+const dupBusy = ref(false);
+
+function statusText(status: string): string {
+  const key = statusKey(status);
+  return key ? t(key) : status;
+}
+
+/** Primary action on the duplicate bar depends on what the old task is
+ * doing now: completed → fresh redownload, paused/failed → resume,
+ * anything else (already running) → just locate it. */
+const dupPrimaryLabel = computed(() => {
+  const st = duplicate.value?.task.status;
+  if (st === "completed") return t("addTask.dupRedownload");
+  if (st === "paused" || st === "failed") return t("addTask.dupResume");
+  return t("addTask.dupLocate");
+});
+
+async function onDuplicatePrimary(): Promise<void> {
+  const dup = duplicate.value;
+  if (!dup || dupBusy.value) return;
+  dupBusy.value = true;
+  try {
+    const st = dup.task.status;
+    if (st === "completed") {
+      await invoke("redownload_task", { id: dup.task.id });
+    } else if (st === "paused" || st === "failed") {
+      await invoke("resume_task", { id: dup.task.id });
+    }
+    emit("added");
+    emit("locate", dup.task.id);
+    emit("close");
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    dupBusy.value = false;
+  }
+}
 
 const parsedHeaders = computed<[string, string][]>(() => {
   // multiple `Name: value` lines
@@ -110,7 +158,7 @@ async function pickDirectory(): Promise<void> {
   }
 }
 
-async function submit(): Promise<void> {
+async function submit(force = false): Promise<void> {
   error.value = "";
   if (!urlOk.value) {
     error.value = t("addTask.errUrl");
@@ -120,6 +168,27 @@ async function submit(): Promise<void> {
     error.value = t("addTask.errDir");
     return;
   }
+  // History duplicate check (user spec 2026-12-13): an exact URL match in
+  // the current task list asks first — offers redownload/resume/locate and
+  // the file's existence, instead of silently creating a second task for
+  // the same download. Fails open: a broken lookup never blocks adding.
+  if (!force && !duplicate.value) {
+    try {
+      const all = await invoke<TaskInfo[]>("list_tasks");
+      const hit = all.find((x) => x.url === url.value.trim());
+      if (hit) {
+        let fileExists: boolean | null = null;
+        if (isTerminal(hit.status)) {
+          fileExists = await invoke<boolean | null>("task_file_exists", { id: hit.id });
+        }
+        duplicate.value = { task: hit, fileExists };
+        return;
+      }
+    } catch {
+      /* fail open */
+    }
+  }
+  duplicate.value = null;
   submitting.value = true;
   try {
     await invoke("add_task", {
@@ -176,7 +245,7 @@ async function submit(): Promise<void> {
               v-model="url"
               :placeholder="t('addTask.urlPlaceholder')"
               autofocus
-              @keyup.enter="submit"
+              @keyup.enter="submit()"
             />
           </label>
 
@@ -252,6 +321,31 @@ async function submit(): Promise<void> {
           </div>
         </div>
 
+        <!-- History duplicate: the same URL is already in the list (user
+             spec 2026-12-13). Confirm bar instead of a silent second task. -->
+        <div v-if="duplicate" class="dup-box">
+          <p class="dup-title">
+            {{ t("addTask.dupTitle", { name: duplicate.task.filename || duplicate.task.url }) }}
+          </p>
+          <p class="dup-status">
+            {{ t("addTask.dupStatus", { status: statusText(duplicate.task.status) }) }}
+            <template v-if="duplicate.fileExists === true"> · {{ t("addTask.dupFileExists") }}</template>
+            <template v-else-if="duplicate.fileExists === false"> · {{ t("addTask.dupFileMissing") }}</template>
+          </p>
+          <p v-if="duplicate.fileExists !== null" class="dup-path">{{ duplicate.task.output }}</p>
+          <div class="dup-actions">
+            <button class="btn primary" type="button" :disabled="dupBusy" @click="onDuplicatePrimary">
+              {{ dupPrimaryLabel }}
+            </button>
+            <button class="btn ghost" type="button" :disabled="dupBusy" @click="submit(true)">
+              {{ t("addTask.dupAddAnyway") }}
+            </button>
+            <button class="btn ghost" type="button" @click="duplicate = null">
+              {{ t("addTask.dupDismiss") }}
+            </button>
+          </div>
+        </div>
+
         <div class="modal-foot">
           <span v-if="error" class="error">{{ error }}</span>
           <div class="actions">
@@ -260,7 +354,7 @@ async function submit(): Promise<void> {
               class="btn primary"
               type="button"
               :disabled="!urlOk || !dirOk || submitting"
-              @click="submit"
+              @click="submit()"
             >
               {{ submitting ? t("addTask.submitting") : t("addTask.submit") }}
             </button>
@@ -502,6 +596,50 @@ async function submit(): Promise<void> {
   font-size: 12px;
   flex: 1;
   min-width: 0;
+}
+
+/* History-duplicate confirm bar (same URL already in the list). */
+.dup-box {
+  margin: 0 16px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--panel-2);
+  border-radius: 0 7px 7px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dup-title {
+  font-size: 13px;
+  color: var(--text);
+  margin: 0;
+  word-break: break-all;
+}
+
+.dup-status {
+  font-size: 12px;
+  color: var(--text-dim);
+  margin: 0;
+}
+
+.dup-path {
+  font-size: 11px;
+  color: var(--text-faint);
+  margin: 0;
+  font-family: ui-monospace, Consolas, monospace;
+  word-break: break-all;
+}
+
+.dup-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dup-actions .btn {
+  padding: 5px 12px;
+  font-size: 12px;
 }
 
 .actions {

@@ -305,6 +305,19 @@ function openAddWith(url: string): void {
   showAdd.value = true;
 }
 
+/** Scroll the task list to one card and flash it — used after the
+ * duplicate-URL confirm bar sends the user to an existing task. */
+function locateTask(id: number): void {
+  // Wait one frame so the closing modal cannot clip the scroll.
+  requestAnimationFrame(() => {
+    const el = document.querySelector<HTMLElement>(`[data-task-id="${id}"]`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.add("flash");
+    window.setTimeout(() => el.classList.remove("flash"), 1900);
+  });
+}
+
 /** Panel reported closed (submitted, cancelled or Esc): pop and serve
  * the next queued link, if any. */
 function onAddClose(): void {
@@ -444,6 +457,7 @@ onUnmounted(() => {
         :queue-label="addQueue.length > 1 ? t('addTask.queue', { count: addQueue.length - 1 }) : ''"
         @close="onAddClose"
         @added="rescan"
+        @locate="locateTask"
       />
 
       <div v-if="showExtGuide" class="panel ext-panel">
@@ -729,6 +743,23 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* Flash highlight when locating a task card (duplicate-URL flow). The
+ * class is toggled from raw DOM in `locateTask`, so `:deep()` reaches
+ * the TaskCard root even though it carries TaskCard's scope id. */
+.list :deep(.card.flash) {
+  animation: locate-flash 0.9s ease-in-out 2;
+}
+
+@keyframes locate-flash {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+  50% {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
 }
 
 .panel {

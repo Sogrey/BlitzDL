@@ -395,7 +395,7 @@ function onRemoveMenuLeave(): void {
 </script>
 
 <template>
-  <div class="card" :class="task.status" @contextmenu="onContextMenu">
+  <div class="card" :class="task.status" :data-task-id="task.id" @contextmenu="onContextMenu">
     <div class="head">
       <div class="title">
         <span class="name" :title="task.output">{{ task.filename }}</span>
