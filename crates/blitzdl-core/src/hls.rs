@@ -25,7 +25,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use crate::engine::{
-    build_client, CancelToken, ChunkProgress, DownloadOptions, EngineEvent, Outcome, UNKNOWN_SIZE,
+    build_client, CancelToken, ChunkProgress, DownloadOptions, EngineEvent, Outcome, TaskStats,
+    UNKNOWN_SIZE,
 };
 use crate::error::{Error, Result};
 use crate::throttle::Throttle;
@@ -380,6 +381,8 @@ pub async fn run_hls_download(
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (fail_tx, mut fail_rx) = mpsc::unbounded_channel::<Error>();
     let workers = opts.threads.max(1) as usize;
+    // Task-wide diagnostics (segment retries), mirrored to Progress events.
+    let stats = Arc::new(TaskStats::default());
 
     // Static partition + work stealing: worker `w` owns the contiguous
     // slice [w*per, (w+1)*per) so all regions start downloading at once
@@ -401,6 +404,7 @@ pub async fn run_hls_download(
         let seg_state = Arc::clone(&seg_state);
         let stop = Arc::clone(&stop);
         let fail_tx = fail_tx.clone();
+        let stats = Arc::clone(&stats);
         handles.push(tokio::spawn(async move {
             // 1) own region, in order
             let start = (w * per).min(total_segments);
@@ -415,7 +419,7 @@ pub async fn run_hls_download(
                 let Some((_, seg)) = seg_list.get(i) else { continue };
                 if let Err(e) = fetch_segment(
                     &client, &opts, &throttle, &cancel, &parts_dir, i, seg, &aes_key,
-                    &seg_state, &done_bytes, &done_count,
+                    &seg_state, &done_bytes, &done_count, &stats,
                 )
                 .await
                 {
@@ -441,7 +445,7 @@ pub async fn run_hls_download(
                 let Some((_, seg)) = seg_list.get(i) else { continue };
                 if let Err(e) = fetch_segment(
                     &client, &opts, &throttle, &cancel, &parts_dir, i, seg, &aes_key,
-                    &seg_state, &done_bytes, &done_count,
+                    &seg_state, &done_bytes, &done_count, &stats,
                 )
                 .await
                 {
@@ -457,6 +461,7 @@ pub async fn run_hls_download(
     // Progress ticker while workers run (clone the Arcs for the task).
     let done_bytes_tick = Arc::clone(&done_bytes);
     let seg_state_tick = Arc::clone(&seg_state);
+    let stats_tick = Arc::clone(&stats);
     let ev_tx = events.clone();
     let ticker = tokio::spawn(async move {
         let done_bytes = done_bytes_tick;
@@ -504,6 +509,7 @@ pub async fn run_hls_download(
                 speed_bps: ema_speed as u64,
                 active_workers: fetching.max(1),
                 chunks,
+                stats: stats_tick.snapshot(),
             });
         }
     });
@@ -554,7 +560,7 @@ pub async fn run_hls_download(
             key: first.map(|s| s.key.clone()).unwrap_or(Encryption::None),
         };
         if let Err(e) =
-            download_segment(&client, opts, &throttle, &cancel, &parts_dir, "init.mp4", &init_seg, &aes_key)
+            download_segment(&client, opts, &throttle, &cancel, &parts_dir, "init.mp4", &init_seg, &aes_key, &stats)
                 .await
         {
             if cancel.is_cancelled() {
@@ -734,6 +740,7 @@ async fn fetch_segment(
     seg_state: &std::sync::Mutex<Vec<u8>>,
     done_bytes: &AtomicU64,
     done_count: &AtomicU64,
+    stats: &TaskStats,
 ) -> Result<()> {
     download_segment(
         client,
@@ -744,6 +751,7 @@ async fn fetch_segment(
         &seg_file_name(i),
         seg,
         aes_key,
+        stats,
     )
     .await?;
     if let Some(slot) = seg_state.lock().unwrap().get_mut(i) {
@@ -766,6 +774,7 @@ async fn download_segment(
     file_name: &str,
     seg: &Segment,
     aes_key: &Option<Vec<u8>>,
+    stats: &TaskStats,
 ) -> Result<()> {
     let path = parts_dir.join(file_name);
     // Resume: existing non-empty part = done.
@@ -802,6 +811,12 @@ async fn download_segment(
             }
             Ok(r) if r.status().is_server_error() => {
                 retries += 1;
+                stats.add_retry();
+                log::debug!(
+                    "分片 {file_name} 重试 {retries}/{}（服务端 {}）",
+                    opts.max_retries,
+                    r.status()
+                );
                 if retries > opts.max_retries {
                     return Err(Error::Other(anyhow::anyhow!(
                         "segment {file_name} failed with {} after {retries} retries",
@@ -819,6 +834,8 @@ async fn download_segment(
             }
             Err(e) => {
                 retries += 1;
+                stats.add_retry();
+                log::debug!("分片 {file_name} 重试 {retries}/{}（{e}）", opts.max_retries);
                 if retries > opts.max_retries {
                     return Err(e.into());
                 }

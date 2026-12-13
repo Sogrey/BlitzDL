@@ -207,6 +207,21 @@ async fn run_until_then_cancel(
     handle.await.unwrap()
 }
 
+/// Drain queued events and return the last `Progress` diagnostics sample.
+/// The engine is finished when this is called, so the final sample carries
+/// the end-of-task counters.
+fn drain_last_stats(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<EngineEvent>,
+) -> blitzdl_core::engine::EngineStats {
+    let mut last = None;
+    while let Ok(ev) = rx.try_recv() {
+        if let EngineEvent::Progress { stats, .. } = ev {
+            last = Some(stats);
+        }
+    }
+    last.expect("no progress events arrived")
+}
+
 // ------------------------------------------------------------ slow rescue --
 
 /// A range-aware server that serves bytes inside a "slow zone" at a crawl
@@ -516,7 +531,7 @@ async fn rescue_gain_verification_disables_useless_waves() {
     opts.max_retries = 3;
     opts.min_chunk_size = 1024 * 1024;
 
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let start = std::time::Instant::now();
     let outcome = run_download(&opts, tx, CancelToken::new()).await.unwrap();
     let elapsed = start.elapsed();
@@ -537,6 +552,14 @@ async fn rescue_gain_verification_disables_useless_waves() {
     // More waves would mean the kill-switch failed to fire.
     let hits = server.zone_hits.load(Ordering::SeqCst);
     assert_eq!(hits, 3, "useless rescue waves must stop after verification, got {hits}");
+    // Observability: the final diagnostics sample must report exactly one
+    // published window and the verdict. The hit counter is capped at one —
+    // whether the rescuer's completion lands in the LAST ~300ms sample or
+    // just after it is a sampling race, not a contract.
+    let stats = drain_last_stats(&mut rx);
+    assert_eq!(stats.rescue_published, 1, "one wave before the kill-switch");
+    assert!(stats.rescue_hits <= 1, "at most the single claimed window, got {}", stats.rescue_hits);
+    assert!(stats.accel_disabled, "gain verification must disable auto-rescue");
     assert!(elapsed < Duration::from_secs(60), "too slow: {elapsed:?}");
     let _ = std::fs::remove_file(&out);
 }
@@ -560,7 +583,7 @@ async fn refused_rescue_connections_are_absorbed_not_fatal() {
     opts.max_retries = 3;
     opts.min_chunk_size = 1024 * 1024;
 
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let start = std::time::Instant::now();
     let outcome = run_download(&opts, tx, CancelToken::new()).await.unwrap();
     let elapsed = start.elapsed();
@@ -585,11 +608,160 @@ async fn refused_rescue_connections_are_absorbed_not_fatal() {
         (1..=3).contains(&refused),
         "expected 1-3 refused rescue waves (budget/republish), got {refused}"
     );
+    // Observability: refused rescues are ABSORBED — they must not burn the
+    // retry counter, and zero-byte failures never count as rescue hits.
+    let stats = drain_last_stats(&mut rx);
+    assert_eq!(stats.retries, 0, "absorbed rescue failures must not count as retries");
+    assert_eq!(stats.rescue_hits, 0, "refused windows were never completed");
+    assert_eq!(
+        stats.rescue_published as usize, refused,
+        "every published window was claimed and refused exactly once"
+    );
     assert!(elapsed < Duration::from_secs(90), "too slow: {elapsed:?}");
     let _ = std::fs::remove_file(&out);
 }
 
 // ----------------------------------------------------------------- tests ----
+
+/// A range server that 503s the first `fail_first` requests whose range
+/// starts beyond byte 0 — the 0-byte probe and the chunk-0 owner pass, but
+/// other chunk owners' fresh connections are refused once each. Models a
+/// CDN intermittently rejecting range requests.
+struct FlakyServer {
+    base: String,
+    _handle: std::thread::JoinHandle<()>,
+}
+
+struct FlakyState {
+    data: Vec<u8>,
+    fail_first: usize,
+    served_failures: AtomicUsize,
+}
+
+impl FlakyServer {
+    fn new(data: Vec<u8>, fail_first: usize) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(FlakyState {
+            data,
+            fail_first,
+            served_failures: AtomicUsize::new(0),
+        });
+        let st = state.clone();
+        let handle = std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let st = st.clone();
+                std::thread::spawn(move || serve_flaky(conn, &st));
+            }
+        });
+        Self { base: format!("http://{addr}/flaky.bin"), _handle: handle }
+    }
+}
+
+fn serve_flaky(mut stream: TcpStream, st: &FlakyState) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).is_err() {
+        return;
+    }
+    let mut range: Option<(u64, u64)> = None;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        if line.trim_end().is_empty() {
+            break;
+        }
+        let lower = line.to_ascii_lowercase();
+        if let Some(v) = lower.strip_prefix("range: bytes=") {
+            let v = v.trim();
+            if let Some((a, b)) = v.split_once('-') {
+                range = Some((
+                    a.trim().parse().unwrap_or(0),
+                    b.trim().parse().unwrap_or(st.data.len() as u64 - 1),
+                ));
+            }
+        }
+    }
+    _ = request_line;
+
+    let (start, end) = range.unwrap_or((0, st.data.len() as u64 - 1));
+    if start > 0 {
+        let refused = st.served_failures.fetch_update(
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+            |n| (n < st.fail_first).then_some(n + 1),
+        );
+        if refused.is_ok() {
+            let mut stream = stream;
+            let _ = stream.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            return;
+        }
+    }
+    let start = start as usize;
+    let end = (end as usize + 1).min(st.data.len());
+    if start >= st.data.len() {
+        let mut stream = stream;
+        let _ = stream.write_all(
+            b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        return;
+    }
+    let body = &st.data[start..end];
+    let head = format!(
+        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nETag: \"flaky\"\r\nConnection: close\r\n\r\n",
+        body.len(), start, end - 1, st.data.len()
+    );
+    let mut stream = stream;
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+/// Chunk-owner retries must surface in `TaskInfo` — the observability
+/// contract the task card's diagnostics line is built on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn flaky_server_retries_surface_in_task_stats() {
+    use blitzdl_core::manager::{DownloadManager, TaskStatus};
+
+    // 512 KiB / 4 threads → 4×128 KiB chunks; owners of chunks #1-#3 ask
+    // from offsets > 0, so exactly two of them eat one 503 each and retry.
+    let data = pattern_data(512 * 1024);
+    let server = FlakyServer::new(data.clone(), 2);
+    let out = temp_file("flaky.bin");
+
+    let manager = DownloadManager::new();
+    let mut rx = manager.subscribe();
+    let opts = opts_for(&server.base, &out, 4);
+    let id = manager.add_task(opts);
+
+    let deadline = Duration::from_secs(15);
+    let started = std::time::Instant::now();
+    loop {
+        let state = manager.task_info(id).map(|i| i.status);
+        if state == Some(TaskStatus::Completed) {
+            break;
+        }
+        assert!(
+            started.elapsed() < deadline,
+            "flaky task did not complete in time: {:?}",
+            manager.task_info(id)
+        );
+        while rx.try_recv().is_ok() {}
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    let info = manager.task_info(id).unwrap();
+    assert_eq!(info.retries, 2, "two refused owner requests must be counted");
+    assert_eq!(info.rescue_published, 0, "fast server: no slow segments");
+    assert_eq!(info.rescue_hits, 0);
+    assert!(!info.accel_disabled);
+    assert_eq!(std::fs::read(&out).unwrap(), data, "content must be intact");
+    let _ = std::fs::remove_file(&out);
+}
 
 #[tokio::test]
 async fn chunked_download_matches_source() {

@@ -20,7 +20,7 @@
 //! and on every stop, so an interrupted task can always resume.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -187,6 +187,52 @@ impl ChunkProgress {
     }
 }
 
+/// Task-wide diagnostics surfaced with every [`EngineEvent::Progress`]:
+/// how much retry budget the task burned, whether the slow-segment rescue
+/// engaged, and whether the gain-verification kill-switch fired. The UI
+/// shows these to answer "why is this slow / why did it fail".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EngineStats {
+    /// Transient chunk (or HLS segment) failures that were retried.
+    pub retries: u32,
+    /// Rescue windows published (slow-chunk re-splits offered to workers).
+    pub rescue_published: u32,
+    /// Rescue windows a worker claimed and streamed to completion. Zero-byte
+    /// failures absorbed by rescue mode do NOT count (the owner covered it).
+    pub rescue_hits: u32,
+    /// Gain verification failed: auto-rescue disabled for the rest of the
+    /// task — extra connections did not pay for themselves.
+    pub accel_disabled: bool,
+}
+
+/// Shared counters behind [`EngineStats`] — one set per task run. Both the
+/// chunked engine and the HLS pipeline count into the same shape so the
+/// downstream UI does not care which pipeline produced the events.
+#[derive(Debug, Default)]
+pub struct TaskStats {
+    retries: AtomicU32,
+    rescue_published: AtomicU32,
+    rescue_hits: AtomicU32,
+    accel_disabled: AtomicBool,
+}
+
+impl TaskStats {
+    pub fn snapshot(&self) -> EngineStats {
+        EngineStats {
+            retries: self.retries.load(Ordering::Relaxed),
+            rescue_published: self.rescue_published.load(Ordering::Relaxed),
+            rescue_hits: self.rescue_hits.load(Ordering::Relaxed),
+            accel_disabled: self.accel_disabled.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Count one transient failure that is about to be retried. Used by
+    /// pipelines outside this module (HLS segments).
+    pub fn add_retry(&self) {
+        self.retries.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
     /// Probing the server.
@@ -209,6 +255,8 @@ pub enum EngineEvent {
         speed_bps: u64,
         active_workers: u32,
         chunks: Vec<ChunkProgress>,
+        /// Task diagnostics (retry budget, rescue activity, accel verdict).
+        stats: EngineStats,
     },
     /// Post-download checksum verification started.
     Verifying { algorithm: &'static str },
@@ -496,6 +544,8 @@ struct SharedCtx {
     rescue_cap: u32,
     /// Output file name for logging (never the URL — it may carry tokens).
     filename: String,
+    /// Task-wide diagnostics counters, mirrored to `Progress` events.
+    stats: TaskStats,
 }
 
 /// One rescue window: work on chunk `idx` from byte `from` (relative to the
@@ -589,6 +639,7 @@ impl SharedCtx {
             return None;
         }
         budget[idx] += 1;
+        self.stats.rescue_published.fetch_add(1, Ordering::Relaxed);
         let wave = budget[idx];
         drop(budget);
         self.rescue.lock().unwrap().push(RescueWindow { idx, from });
@@ -748,7 +799,10 @@ pub async fn run_download(
                 limit_bps,
             }
         );
-        match stream_without_length(&client, opts, &output, &throttle, &cancel, &events).await {
+        let stream_stats = TaskStats::default();
+        match stream_without_length(&client, opts, &output, &throttle, &cancel, &events, &stream_stats)
+            .await
+        {
             Ok(bytes) => {
                 let checksum_ok =
                     finalize_and_complete(opts, &events, &output, bytes, started, false).await?;
@@ -914,6 +968,7 @@ pub async fn run_download(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
+            stats: TaskStats::default(),
         });
 
         let ticker = spawn_ticker(
@@ -1203,6 +1258,7 @@ fn spawn_ticker(
                 if let Some((base_workers, base_bps, workers_now, wave_bps)) = measured {
                     if !rescue_gain_ok(base_bps, wave_bps, base_workers, workers_now) {
                         accel.disabled = true;
+                        ctx.stats.accel_disabled.store(true, Ordering::Relaxed);
                         log::info!(
                             "慢段救援：{} 加速收益不足（连接 {:+.0}%，速度 {:+.0}%），本任务停发新救援窗口",
                             ctx.filename,
@@ -1243,6 +1299,7 @@ fn spawn_ticker(
                     speed_bps: speed,
                     active_workers: ctx.active_workers.load(Ordering::Relaxed),
                     chunks,
+                    stats: ctx.stats.snapshot(),
                 }
             );
             if now.duration_since(last_save) >= META_SAVE_INTERVAL {
@@ -1265,6 +1322,7 @@ async fn stream_without_length(
     throttle: &Throttle,
     cancel: &CancelToken,
     events: &mpsc::UnboundedSender<EngineEvent>,
+    stats: &TaskStats,
 ) -> Result<u64> {
     let mut file = tokio::fs::OpenOptions::new()
         .write(true)
@@ -1282,6 +1340,12 @@ async fn stream_without_length(
         let status = resp.status();
         if status.is_server_error() {
             retries += 1;
+            stats.retries.fetch_add(1, Ordering::Relaxed);
+            log::debug!(
+                "{}：连接重试 {retries}/{}（服务端 {status}）",
+                opts.output.display(),
+                opts.max_retries
+            );
             if retries > opts.max_retries {
                 return Err(Error::Other(anyhow::anyhow!(
                     "server returned {status} repeatedly"
@@ -1310,6 +1374,12 @@ async fn stream_without_length(
                 None => break,
                 Some(Err(e)) => {
                     retries += 1;
+                    stats.retries.fetch_add(1, Ordering::Relaxed);
+                    log::debug!(
+                        "{}：连接重试 {retries}/{}（{e}）",
+                        opts.output.display(),
+                        opts.max_retries
+                    );
                     if retries > opts.max_retries {
                         return Err(e.into());
                     }
@@ -1347,6 +1417,7 @@ async fn stream_without_length(
                                 active_workers: 1,
                                 // Single stream, no segment view.
                                 chunks: Vec::new(),
+                                stats: stats.snapshot(),
                             }
                         );
                     }
@@ -1427,7 +1498,14 @@ async fn run_chunk_worker(
         .await;
         ctx.rescue_active.fetch_sub(1, Ordering::SeqCst);
         match r {
-            Ok(_) => continue, // window finished → maybe claim another
+            // `true` = the rescue connection streamed real bytes to the
+            // chunk end — that is exactly one "hit". Absorbed zero-byte
+            // failures return `false` and do not count.
+            Ok(true) => {
+                ctx.stats.rescue_hits.fetch_add(1, Ordering::Relaxed);
+                continue; // maybe claim another
+            }
+            Ok(false) => continue,
             Err(Error::Cancelled) | Err(Error::ResourceChanged) => {
                 return r.map(|_| ())
             }
@@ -1543,6 +1621,12 @@ async fn run_one_chunk_from(
                     return Ok(false);
                 }
                 retries += 1;
+                ctx.stats.retries.fetch_add(1, Ordering::Relaxed);
+                log::debug!(
+                    "{}：分片 #{idx} 重试 {retries}/{}（{e}）",
+                    ctx.filename,
+                    opts.max_retries
+                );
                 if retries > opts.max_retries {
                     return Err(e.into());
                 }
@@ -1574,6 +1658,12 @@ async fn run_one_chunk_from(
                     return Ok(false);
                 }
                 retries += 1;
+                ctx.stats.retries.fetch_add(1, Ordering::Relaxed);
+                log::debug!(
+                    "{}：分片 #{idx} 重试 {retries}/{}（服务端 {s}）",
+                    ctx.filename,
+                    opts.max_retries
+                );
                 if retries > opts.max_retries {
                     return Err(resp.error_for_status().unwrap_err().into());
                 }
@@ -1602,6 +1692,12 @@ async fn run_one_chunk_from(
                         return Ok(false);
                     }
                     retries += 1;
+                    ctx.stats.retries.fetch_add(1, Ordering::Relaxed);
+                    log::debug!(
+                        "{}：分片 #{idx} 重试 {retries}/{}（{e}）",
+                        ctx.filename,
+                        opts.max_retries
+                    );
                     if retries > opts.max_retries {
                         return Err(e.into());
                     }
@@ -1676,6 +1772,12 @@ async fn run_one_chunk_from(
             }
             // Body ended early (truncated server response) — retry.
             retries += 1;
+            ctx.stats.retries.fetch_add(1, Ordering::Relaxed);
+            log::debug!(
+                "{}：分片 #{idx} 重试 {retries}/{}（响应截断于 {downloaded}/{chunk_len}）",
+                ctx.filename,
+                opts.max_retries
+            );
             if retries > opts.max_retries {
                 return Err(Error::Other(anyhow::anyhow!(
                     "chunk {idx} ended early at {downloaded}/{chunk_len} bytes"

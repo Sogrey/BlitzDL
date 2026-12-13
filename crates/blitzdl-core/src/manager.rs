@@ -104,6 +104,20 @@ pub struct TaskInfo {
     /// but the strip must keep rendering the segment view.
     #[serde(default)]
     pub segment_mode: bool,
+    /// Transient chunk/segment failures retried so far (current run).
+    /// Explains "why is it slow / why did it fail" in the UI.
+    #[serde(default)]
+    pub retries: u32,
+    /// Rescue windows published (slow-chunk re-splits offered to workers).
+    #[serde(default)]
+    pub rescue_published: u32,
+    /// Rescue windows a worker claimed and streamed to completion.
+    #[serde(default)]
+    pub rescue_hits: u32,
+    /// Gain verification failed — auto-rescue disabled for the rest of the
+    /// task (extra connections did not pay for themselves).
+    #[serde(default)]
+    pub accel_disabled: bool,
 }
 
 /// Events broadcast to subscribers (CLI renderer, desktop forwarder).
@@ -238,6 +252,10 @@ impl DownloadManager {
             finished_at: None,
             chunks: Vec::new(),
             segment_mode: false,
+            retries: 0,
+            rescue_published: 0,
+            rescue_hits: 0,
+            accel_disabled: false,
         };
 
         let handle = spawn_pump(Arc::clone(&self.inner), id, opts.clone(), cancel.clone());
@@ -657,6 +675,7 @@ fn patch_info(slot: &mut TaskSlot, ev: &EngineEvent) {
             total,
             speed_bps,
             chunks,
+            stats,
             ..
         } => {
             slot.info.downloaded = *downloaded;
@@ -664,6 +683,10 @@ fn patch_info(slot: &mut TaskSlot, ev: &EngineEvent) {
                 slot.info.total = *total;
             }
             slot.info.speed_bps = *speed_bps;
+            slot.info.retries = stats.retries;
+            slot.info.rescue_published = stats.rescue_published;
+            slot.info.rescue_hits = stats.rescue_hits;
+            slot.info.accel_disabled = stats.accel_disabled;
             slot.info.chunks = chunks
                 .iter()
                 .map(|c| ChunkProgress {
@@ -795,6 +818,10 @@ mod tests {
                 downloaded: 512,
             }],
             segment_mode: false,
+            retries: 0,
+            rescue_published: 0,
+            rescue_hits: 0,
+            accel_disabled: false,
         }
     }
 
@@ -973,5 +1000,38 @@ mod tests {
 
         assert!(!m.redownload_task(12), "paused tasks use resume, not redownload");
         assert_eq!(m.task_info(12).unwrap().status, TaskStatus::Paused);
+    }
+
+    /// The diagnostics carried by `EngineEvent::Progress` must land in the
+    /// `TaskInfo` snapshot — the task card renders them directly.
+    #[tokio::test]
+    async fn patch_info_maps_progress_stats() {
+        let mut slot = TaskSlot {
+            info: sample_info(9),
+            opts: DownloadOptions::default(),
+            cancel: CancelToken::new(),
+            handle: tokio::spawn(async {}),
+            remove_requested: None,
+        };
+        assert_eq!(slot.info.retries, 0, "fresh tasks start at zero");
+        let ev = EngineEvent::Progress {
+            downloaded: 600,
+            total: 1024,
+            speed_bps: 4096,
+            active_workers: 3,
+            chunks: vec![],
+            stats: crate::engine::EngineStats {
+                retries: 7,
+                rescue_published: 3,
+                rescue_hits: 2,
+                accel_disabled: true,
+            },
+        };
+        patch_info(&mut slot, &ev);
+        assert_eq!(slot.info.downloaded, 600);
+        assert_eq!(slot.info.retries, 7);
+        assert_eq!(slot.info.rescue_published, 3);
+        assert_eq!(slot.info.rescue_hits, 2);
+        assert!(slot.info.accel_disabled);
     }
 }
