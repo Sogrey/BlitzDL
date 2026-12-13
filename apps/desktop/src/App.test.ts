@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import App from "./App.vue";
+import TaskCard from "./components/TaskCard.vue";
 import { createTestI18n } from "./i18n/testing";
 import { DEFAULT_LOCALE, LOCALE_STORAGE_KEY } from "./i18n";
+import type { TaskInfo } from "./types";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 const listenMock = vi.hoisted(() => vi.fn());
@@ -92,5 +94,72 @@ describe("App — i18n", () => {
     await w.vm.$nextTick();
     expect(optText()).toContain("No limit");
     expect(optText()).toContain("1 MB/s"); // speed units are locale-neutral
+  });
+});
+
+describe("App — completed-task file actions", () => {
+  /** Minimal completed TaskInfo; only fields App/TaskCard read matter. */
+  function completedTask(id = 1, status: TaskInfo["status"] = "completed"): TaskInfo {
+    return {
+      id,
+      url: "https://example.com/a.zip",
+      filename: "a.zip",
+      output: `C:/Downloads/a.zip`,
+      status,
+      downloaded: 100,
+      total: 100,
+      speedBps: 0,
+      threads: 0,
+      supportsRange: true,
+      resumed: false,
+      speedLimitBps: null,
+      checksumAlgo: null,
+      error: null,
+      createdAt: 0,
+      updatedAt: 0,
+      finishedAt: 0,
+      chunks: [],
+      segmentMode: false,
+    };
+  }
+
+  it("re-probes a missing file after redownload and re-enables actions", async () => {
+    // Capture listeners by event name so the test can drive transitions.
+    const handlers: Record<string, (e: { payload: unknown }) => void> = {};
+    listenMock.mockImplementation(
+      (event: string, cb: (e: { payload: unknown }) => void) => {
+        handlers[event] = cb;
+        return Promise.resolve(() => undefined);
+      },
+    );
+    // The probe answers "missing" first, "exists" after the redownload.
+    const existence: Array<boolean | null> = [false, true];
+    invokeMock.mockImplementation((cmd: string) => {
+      switch (cmd) {
+        case "list_tasks":
+          return Promise.resolve([completedTask()]);
+        case "task_file_exists":
+          return Promise.resolve(existence.shift() ?? true);
+        default:
+          return Promise.resolve(null);
+      }
+    });
+
+    const w = await mountApp();
+    const card = () => w.findComponent(TaskCard);
+    // First probe: file gone → actions disabled.
+    await vi.waitFor(() => expect(card().props("fileMissing")).toBe(true));
+    expect(card().findAll("button.op")[0]?.attributes("disabled")).toBeDefined();
+
+    // Redownload runs: status leaves completed, then returns — the probe
+    // must run again and clear the stale "missing" mark.
+    const base = completedTask();
+    const updated = handlers["task-updated"];
+    expect(updated).toBeTypeOf("function");
+    updated({ payload: { ...base, status: "downloading" } });
+    await w.vm.$nextTick();
+    updated({ payload: base });
+    await vi.waitFor(() => expect(card().props("fileMissing")).toBe(false));
+    expect(card().findAll("button.op")[0]?.attributes("disabled")).toBeUndefined();
   });
 });

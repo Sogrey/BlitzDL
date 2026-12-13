@@ -93,17 +93,25 @@ const doneCount = computed(
 /** Tasks whose output file is gone (moved/deleted externally). Their
  * open / show-in-folder / save-as actions render disabled. */
 const missingFiles = ref(new Set<number>());
-/** ids already probed this session — never re-probe a stable answer. */
+/** ids probed as "file exists" — a stable answer, never re-probed. */
 const fileProbed = new Set<number>();
 
 async function probeMissingFiles(): Promise<void> {
   for (const task of list.value) {
-    if (task.status !== "completed" || fileProbed.has(task.id)) continue;
-    fileProbed.add(task.id);
+    if (task.status !== "completed") continue;
+    // Re-probe ids that are currently marked missing: a redownload (or an
+    // external restore) may have brought the file back. Only a confirmed
+    // "exists" is a stable answer worth caching for the session.
+    if (fileProbed.has(task.id) && !missingFiles.value.has(task.id)) continue;
     try {
       const exists = await taskFileExists(task.id);
-      if (exists === false) {
+      fileProbed.add(task.id);
+      if (exists === false && !missingFiles.value.has(task.id)) {
         missingFiles.value = new Set(missingFiles.value).add(task.id);
+      } else if (exists === true && missingFiles.value.has(task.id)) {
+        const next = new Set(missingFiles.value);
+        next.delete(task.id);
+        missingFiles.value = next;
       }
     } catch {
       // probe is best-effort; a failed check just leaves actions enabled
@@ -112,9 +120,11 @@ async function probeMissingFiles(): Promise<void> {
 }
 
 // Probe as soon as a task reaches "completed" (or when a completed list is
-// restored on startup). Re-keying on the id list keeps this cheap.
+// restored on startup), and again on every status transition — keying on
+// id:status pairs means a redownload's return to "completed" re-probes even
+// if Vue coalesces intermediate renders. Re-keying keeps this cheap.
 watch(
-  () => list.value.filter((t) => t.status === "completed").map((t) => t.id).join(","),
+  () => list.value.map((t) => `${t.id}:${t.status}`).join(","),
   () => void probeMissingFiles(),
   { immediate: true },
 );
