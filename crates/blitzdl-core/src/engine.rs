@@ -614,6 +614,16 @@ fn rescue_gain_ok(baseline_bps: f64, wave_bps: f64, baseline_workers: u32, wave_
 }
 
 struct ActiveGuard(Arc<SharedCtx>);
+impl ActiveGuard {
+    /// Count this streaming connection. Every `run_one_chunk_from` — owner
+    /// OR rescue — must hold one guard, so `active_workers` means "live
+    /// connections transferring bytes", the number the gain verification
+    /// compares waves against.
+    fn new(ctx: Arc<SharedCtx>) -> Self {
+        ctx.active_workers.fetch_add(1, Ordering::SeqCst);
+        Self(ctx)
+    }
+}
 impl Drop for ActiveGuard {
     fn drop(&mut self) {
         self.0.active_workers.fetch_sub(1, Ordering::SeqCst);
@@ -920,7 +930,8 @@ pub async fn run_download(
             if chunk.is_done() {
                 continue;
             }
-            ctx.active_workers.fetch_add(1, Ordering::SeqCst);
+            // No manual count here: the worker's ActiveGuard counts it from
+            // its first streaming request until it goes idle claiming windows.
             handles.push(tokio::spawn(run_chunk_worker(
                 idx,
                 client.clone(),
@@ -1476,7 +1487,7 @@ async fn run_one_chunk_from(
     publish: bool,
     rescue_mode: bool,
 ) -> Result<bool> {
-    let _guard = ActiveGuard(Arc::clone(ctx));
+    let _guard = ActiveGuard::new(Arc::clone(ctx));
     let chunk = { ctx.chunks.lock().unwrap()[idx].clone() };
     let chunk_len = chunk.len();
     let mut downloaded = from.min(chunk_len);
