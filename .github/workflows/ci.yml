@@ -37,7 +37,38 @@ jobs:
         run: cargo build --workspace --locked --exclude blitzdl-desktop
 
       - name: Run tests
-        run: cargo test --workspace --locked --exclude blitzdl-desktop
+        shell: bash
+        # Tee to a file so a failing run can name the exact test in an
+        # annotation (job logs need auth to read via the API, annotations do
+        # not). pipefail keeps the step red when cargo test fails.
+        run: |
+          set -o pipefail
+          cargo test --workspace --locked --exclude blitzdl-desktop 2>&1 | tee cargo-test.log
+
+      - name: Annotate failing tests
+        if: failure()
+        shell: bash
+        run: |
+          if [ ! -f cargo-test.log ]; then
+            exit 0
+          fi
+          # libtest writes failed test names in an indented block after a
+          # "failures:" line. Surface each once as an ::error:: annotation so
+          # the failure is attributable without downloading logs.
+          awk '/^failures:$/{inblock=1;next} inblock && /^$/{inblock=0} inblock{print}' cargo-test.log \
+            | sed 's/^ *//' | grep -v '^---- ' | sort -u \
+            | while IFS= read -r name; do
+                [ -n "$name" ] && echo "::error::failing test: $name"
+              done
+
+      - name: Upload test log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-test-${{ matrix.os }}
+          path: cargo-test.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   frontend:
     name: Frontend tests (Vitest)
