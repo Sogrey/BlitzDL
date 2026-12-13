@@ -725,6 +725,15 @@ fn show_in_folder(path: String) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Restart a completed task from zero ("重新下载"): fresh download with the
+/// original options, no sidecar resume. Lets a user whose file was deleted
+/// externally re-fetch it without removing the task first.
+#[tauri::command]
+async fn redownload_task(app: AppHandle, id: u64) -> std::result::Result<bool, String> {
+    let manager = app.state::<DesktopState>().manager.clone();
+    Ok(manager.redownload_task(id))
+}
+
 /// Move a completed task's output file to a new directory ("另存为" — a
 /// move, not a copy). The rewritten path is persisted immediately so
 /// "open" / "show in folder" keep working after the move, and survive a
@@ -975,6 +984,7 @@ pub fn run() -> Result<()> {
         show_in_folder,
         move_task_file,
         task_file_exists,
+        redownload_task,
     ]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -997,6 +1007,7 @@ pub fn run() -> Result<()> {
         show_in_folder,
         move_task_file,
         task_file_exists,
+        redownload_task,
     ]);
 
     let app = builder

@@ -141,6 +141,7 @@ export default {
     open: "Open",
     openFolder: "Show in folder",
     saveAs: "Save as…",
+    redownload: "Download again",
     fileMissing: "File is missing or was moved",
     menu: {
       pause: "Pause download",

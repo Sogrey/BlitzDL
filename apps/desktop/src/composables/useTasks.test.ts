@@ -128,7 +128,7 @@ describe("useTasks", () => {
 
   it("completed-task file actions forward to the matching IPC commands", async () => {
     invokeMock.mockResolvedValue([]);
-    const { init, openFile, showInFolder, moveTaskFile, taskFileExists } = useTasks();
+    const { init, openFile, showInFolder, moveTaskFile, taskFileExists, redownload } = useTasks();
     await init();
     invokeMock.mockClear();
 
@@ -143,5 +143,8 @@ describe("useTasks", () => {
 
     void taskFileExists(3);
     expect(invokeMock).toHaveBeenCalledWith("task_file_exists", { id: 3 });
+
+    void redownload(3);
+    expect(invokeMock).toHaveBeenCalledWith("redownload_task", { id: 3 });
   });
 });

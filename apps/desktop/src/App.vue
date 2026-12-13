@@ -24,6 +24,7 @@ const {
   pause,
   resume,
   remove,
+  redownload,
   setGlobalLimit,
   getGlobalLimit,
   openFile,
@@ -512,6 +513,7 @@ onUnmounted(() => {
           @pause="pause"
           @resume="resume"
           @remove="(id, del) => remove(id, del)"
+          @redownload="redownload"
           @open-file="openTaskFile"
           @show-in-folder="showTaskInFolder"
           @save-as="saveTaskAs"

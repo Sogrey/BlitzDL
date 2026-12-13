@@ -13,6 +13,7 @@ const emit = defineEmits<{
   (e: "openFile", id: number): void;
   (e: "showInFolder", id: number): void;
   (e: "saveAs", id: number): void;
+  (e: "redownload", id: number): void;
 }>();
 
 const { t } = useI18n();
@@ -44,6 +45,7 @@ type MenuAction =
   | "openFile"
   | "showInFolder"
   | "saveAs"
+  | "redownload"
   | "remove"
   | "removeFiles";
 interface MenuItem {
@@ -74,7 +76,7 @@ function openMenu(x: number, y: number, kind: MenuKind): void {
 
 function menuRows(kind: MenuKind): number {
   if (kind === "delete") return 2;
-  if (completed.value) return 6; // 3 file actions + sep + 2 delete
+  if (completed.value) return 7; // 4 file actions + sep + 2 delete
   return 4; // state action + sep + 2 delete
 }
 
@@ -130,6 +132,8 @@ const menuItems = computed<MenuItem[]>(() => {
       { label: t("task.open"), action: "openFile", disabled: props.fileMissing },
       { label: t("task.openFolder"), action: "showInFolder", disabled: props.fileMissing },
       { label: t("task.saveAs"), action: "saveAs", disabled: props.fileMissing },
+      // 重新下载 is exactly the remedy for a missing file — never disabled.
+      { label: t("task.redownload"), action: "redownload" },
       { separator: true },
     );
   } else if (canPause.value) {
@@ -162,6 +166,9 @@ function onMenuAction(action: MenuAction | undefined): void {
       break;
     case "saveAs":
       emit("saveAs", props.task.id);
+      break;
+    case "redownload":
+      emit("redownload", props.task.id);
       break;
     case "remove":
       emit("remove", props.task.id, false);
@@ -398,6 +405,14 @@ function onRemoveMenuLeave(): void {
           @click="emit('saveAs', task.id)"
         >
           ⇩
+        </button>
+        <button
+          v-if="completed"
+          class="op"
+          :title="t('task.redownload')"
+          @click="emit('redownload', task.id)"
+        >
+          ⟳
         </button>
         <button
           v-if="hasSegments"

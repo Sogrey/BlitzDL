@@ -138,6 +138,7 @@ export default {
     open: "打开",
     openFolder: "打开所在文件夹",
     saveAs: "另存为…",
+    redownload: "重新下载",
     fileMissing: "文件不存在或已被移动",
     menu: {
       pause: "暂停下载",

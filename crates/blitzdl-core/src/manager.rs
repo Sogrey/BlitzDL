@@ -424,6 +424,45 @@ impl DownloadManager {
         }
     }
 
+    /// Re-download a completed task from scratch ("重新下载"). Unlike
+    /// [`Self::resume_task`] the engine runs with `try_resume = false`, so
+    /// any stale `.blitzdl.json` sidecar or half-present file is ignored
+    /// and the output is rebuilt from zero. The point: a user whose file
+    /// was deleted/moved externally (or who wants the newest upstream
+    /// content) can restart without removing the task first.
+    pub fn redownload_task(&self, id: u64) -> bool {
+        let mut tasks = self.inner.tasks.lock().unwrap();
+        let Some(slot) = tasks.get_mut(&id) else {
+            return false;
+        };
+        // Only a finished-and-completed task can be restarted this way.
+        if slot.handle.is_finished() && slot.info.status == TaskStatus::Completed {
+            let mut opts = slot.opts.clone();
+            opts.try_resume = false;
+            // Same throttle re-routing rationale as resume_task.
+            opts.shared_throttle = None;
+            if opts.speed_limit_bps.is_none() {
+                opts.shared_throttle = Some(self.inner.global.clone());
+            }
+            let cancel = CancelToken::new();
+            let handle =
+                spawn_pump(Arc::clone(&self.inner), id, opts.clone(), cancel.clone());
+            slot.opts = opts;
+            slot.handle = handle;
+            slot.cancel = cancel;
+            slot.info.status = TaskStatus::Resolving;
+            slot.info.error = None;
+            slot.info.finished_at = None;
+            slot.info.updated_at = now_ms();
+            let info = slot.info.clone();
+            drop(tasks);
+            let _ = self.inner.events.send(ManagerEvent::TaskUpdated(info));
+            true
+        } else {
+            false
+        }
+    }
+
     /// Remove a task. Running ones are cancelled first; `delete_files` also
     /// discards the partial output and its sidecar.
     pub fn remove_task(&self, id: u64, delete_files: bool) -> bool {
@@ -894,5 +933,45 @@ mod tests {
         m.restore_task(info, opts);
         let dest_dir = tempfile::tempdir().unwrap();
         assert!(m.move_completed_file(3, dest_dir.path()).is_err());
+    }
+
+    #[tokio::test]
+    async fn redownload_restarts_completed_task_fresh() {
+        let m = DownloadManager::new();
+        let mut info = sample_info(11);
+        info.status = TaskStatus::Completed;
+        info.finished_at = Some(5);
+        let mut opts = DownloadOptions::default();
+        opts.url = info.url.clone();
+        opts.output = "C:\\tmp\\11.zip".into();
+        opts.try_resume = true; // even if a stale sidecar flag survived
+        m.restore_task(info, opts);
+        // restore_task's placeholder handle needs one runtime poll to read
+        // as "finished" — in the desktop app commands arrive much later.
+        tokio::task::yield_now().await;
+
+        assert!(m.redownload_task(11));
+        let after = m.task_info(11).unwrap();
+        assert_eq!(after.status, TaskStatus::Resolving, "task is running again");
+        assert_eq!(after.error, None);
+        assert_eq!(after.finished_at, None);
+        // The relaunch must be a FRESH download: no sidecar resume.
+        assert!(!m.task_opts(11).unwrap().try_resume);
+        // Headers/proxy etc. survive — only the resume flag changes.
+        assert_eq!(m.task_opts(11).unwrap().url, "https://example.com/11.zip");
+    }
+
+    #[tokio::test]
+    async fn redownload_refuses_non_completed_tasks() {
+        let m = DownloadManager::new();
+        let mut info = sample_info(12);
+        info.status = TaskStatus::Paused; // stays paused after restore
+        let mut opts = DownloadOptions::default();
+        opts.url = info.url.clone();
+        opts.output = "C:\\tmp\\12.zip".into();
+        m.restore_task(info, opts);
+
+        assert!(!m.redownload_task(12), "paused tasks use resume, not redownload");
+        assert_eq!(m.task_info(12).unwrap().status, TaskStatus::Paused);
     }
 }

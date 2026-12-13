@@ -166,12 +166,13 @@ describe("TaskCard — progress display", () => {
 describe("TaskCard — completed file actions", () => {
   const done = () => task({ status: "completed", chunks: [] });
 
-  it("shows open / show-in-folder / save-as buttons on completed cards", () => {
+  it("shows open / show-in-folder / save-as / redownload buttons on completed cards", () => {
     const w = mountCard(done());
     const titles = w.findAll("button").map((b) => b.attributes("title"));
     expect(titles).toContain("打开");
     expect(titles).toContain("打开所在文件夹");
     expect(titles).toContain("另存为…");
+    expect(titles).toContain("重新下载");
   });
 
   it("hides the file actions on non-completed cards", () => {
@@ -179,26 +180,31 @@ describe("TaskCard — completed file actions", () => {
     const titles = w.findAll("button").map((b) => b.attributes("title"));
     expect(titles).not.toContain("打开");
     expect(titles).not.toContain("另存为…");
+    expect(titles).not.toContain("重新下载");
   });
 
-  it("disables all three file actions when the file is missing", () => {
+  it("disables the three file actions when the file is missing, but not 重新下载", () => {
     const w = mountCard(done(), "zh-CN", { fileMissing: true });
     const titles = w.findAll("button").map((b) => b.attributes("title"));
     expect(titles.filter((t) => t === "文件不存在或已被移动")).toHaveLength(3);
     const disabled = w.findAll("button.op").filter((b) => b.attributes("disabled") !== undefined);
     expect(disabled).toHaveLength(3);
+    const redl = w.findAll("button").find((b) => b.attributes("title") === "重新下载")!;
+    expect(redl.attributes("disabled")).toBeUndefined();
   });
 
-  it("emits openFile / showInFolder / saveAs with the task id", async () => {
+  it("emits openFile / showInFolder / saveAs / redownload with the task id", async () => {
     const w = mountCard(done());
     const byTitle = (title: string) =>
       w.findAll("button").find((b) => b.attributes("title") === title)!;
     await byTitle("打开").trigger("click");
     await byTitle("打开所在文件夹").trigger("click");
     await byTitle("另存为…").trigger("click");
+    await byTitle("重新下载").trigger("click");
     expect(w.emitted("openFile")).toEqual([[1]]);
     expect(w.emitted("showInFolder")).toEqual([[1]]);
     expect(w.emitted("saveAs")).toEqual([[1]]);
+    expect(w.emitted("redownload")).toEqual([[1]]);
   });
 });
 
@@ -306,28 +312,31 @@ describe("TaskCard — right-click context menu", () => {
     expect(w.findAll(".menu-item")[0].text()).toBe("重新下载（重试）");
   });
 
-  it("completed: file actions + delete options; save-as emits with the id", async () => {
+  it("completed: file actions + redownload + delete options; save-as emits with the id", async () => {
     const w = mountCard(task({ status: "completed", chunks: [] }));
     await w.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });
     expect(w.findAll(".menu-item").map((b) => b.text())).toEqual([
       "打开",
       "打开所在文件夹",
       "另存为…",
+      "重新下载",
       "仅删除任务",
       "删除任务和已下载文件",
     ]);
     expect(w.findAll(".menu-sep")).toHaveLength(1);
-    await w.findAll(".menu-item")[2].trigger("click");
-    expect(w.emitted("saveAs")).toEqual([[1]]);
+    await w.findAll(".menu-item")[3].trigger("click");
+    expect(w.emitted("redownload")).toEqual([[1]]);
   });
 
-  it("completed with a missing file: the three file actions are disabled", async () => {
+  it("completed with a missing file: the three file actions are disabled, 重新下载 is not", async () => {
     const w = mountCard(task({ status: "completed", chunks: [] }), "zh-CN", {
       fileMissing: true,
     });
     await w.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });
     const disabled = w.findAll(".menu-item").filter((b) => b.attributes("disabled") !== undefined);
     expect(disabled).toHaveLength(3);
+    const redl = w.findAll(".menu-item").find((b) => b.text() === "重新下载")!;
+    expect(redl.attributes("disabled")).toBeUndefined();
   });
 
   it("Esc and clicking the backdrop close the menu", async () => {

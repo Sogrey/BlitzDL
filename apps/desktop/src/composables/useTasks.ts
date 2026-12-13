@@ -26,6 +26,7 @@ export function useTasks() {
   const resume = (id: number) => invoke("resume_task", { id });
   const remove = (id: number, deleteFiles: boolean) =>
     invoke("remove_task", { id, deleteFiles });
+  const redownload = (id: number) => invoke("redownload_task", { id });
   const setGlobalLimit = (bytesPerSec: number | null) =>
     invoke("set_global_limit", { bytesPerSec });
 
@@ -52,6 +53,7 @@ export function useTasks() {
     pause,
     resume,
     remove,
+    redownload,
     setGlobalLimit,
     getGlobalLimit,
     openFile,
