@@ -58,7 +58,9 @@ const RESCUE_MIN_SPAN: u64 = 512 * 1024;
 const RESCUE_MAX_PER_CHUNK: u32 = 3;
 /// After publishing, the owner waits this long before it may publish
 /// again — deliberately ONE TICK longer than `ACCEL_VERIFY_SECS` so the
-/// gain verdict can gate the next wave instead of always racing it.
+/// verdict normally lands before the next wave; `try_publish_rescue` also
+/// refuses to publish while a window is still under verification, so a
+/// delayed tick can never let a second wave precede the verdict.
 const RESCUE_REPUBLISH_SECS: u64 = 6;
 /// A rescue wave is judged this many seconds after it started.
 const ACCEL_VERIFY_SECS: u64 = 5;
@@ -630,9 +632,16 @@ impl SharedCtx {
             if accel.disabled {
                 return None;
             }
-            if accel.pending_arm.is_none() && accel.armed.is_none() {
-                accel.pending_arm = Some(self.active_workers.load(Ordering::SeqCst));
+            // One wave at a time: the verdict on the window under
+            // verification must land before another may publish. The verdict
+            // rides the 300 ms ticker and `MissedTickBehavior::Delay`, so a
+            // stalled tick can push it past the 6 s republish cooldown; the
+            // cooldown alone (0.9 s margin) does not stop a second useless
+            // wave from slipping in on a loaded runner.
+            if accel.pending_arm.is_some() || accel.armed.is_some() {
+                return None;
             }
+            accel.pending_arm = Some(self.active_workers.load(Ordering::SeqCst));
         }
         let mut budget = self.rescue_budget.lock().unwrap();
         if !budget.get(idx).is_some_and(|&n| n < RESCUE_MAX_PER_CHUNK) {
@@ -1848,5 +1857,71 @@ mod tests {
         assert!(rescue_gain_ok(0.0, 50.0, 1, 2));
         // Speed DROPPED despite more workers → disable.
         assert!(!rescue_gain_ok(100.0, 100.0, 2, 6));
+    }
+
+    /// One wave at a time: while a window is awaiting its verdict no second
+    /// window may publish (a delayed 300 ms tick must never let a useless
+    /// wave slip past the 6 s cooldown). Pins the per-chunk budget and the
+    /// kill switch too — the three gates are what the integration rescue
+    /// tests rely on.
+    #[test]
+    fn rescue_publish_gate_budget_and_kill_switch() {
+        let ctx = SharedCtx {
+            chunks: Mutex::new(vec![ChunkState {
+                start: 0,
+                end: 1024 * 1024,
+                downloaded: 0,
+            }]),
+            downloaded: AtomicU64::new(0),
+            active_workers: AtomicU32::new(1),
+            rescue: Mutex::new(Vec::new()),
+            rescue_budget: Mutex::new(vec![0]),
+            rescue_active: AtomicU32::new(0),
+            accel: Mutex::new(AccelState::default()),
+            rescue_cap: 4,
+            filename: "gate.bin".into(),
+            stats: TaskStats::default(),
+        };
+        let span = 1024 * 1024;
+
+        // First window publishes and arms the verification.
+        assert_eq!(ctx.try_publish_rescue(0, 0, span), Some(1));
+        // Pending arm → publish refused outright.
+        assert!(ctx.try_publish_rescue(0, 0, span).is_none());
+        // Armed baseline (ticker ran) → still refused until the verdict.
+        {
+            let mut accel = ctx.accel.lock().unwrap();
+            accel.pending_arm = None;
+            accel.armed = Some(AccelBaseline {
+                workers: 1,
+                bytes: 0,
+                bps: 1024.0,
+                at: Instant::now(),
+            });
+        }
+        assert!(ctx.try_publish_rescue(0, 0, span).is_none());
+
+        // Verdict: the wave paid off, verification cleared → next one allowed.
+        ctx.accel.lock().unwrap().armed = None;
+        assert_eq!(ctx.try_publish_rescue(0, 0, span), Some(2));
+        {
+            let mut accel = ctx.accel.lock().unwrap();
+            accel.pending_arm = None;
+            accel.armed = None;
+        }
+        assert_eq!(ctx.try_publish_rescue(0, 0, span), Some(3));
+
+        // Per-chunk budget (3) blocks a fourth window even when idle.
+        {
+            let mut accel = ctx.accel.lock().unwrap();
+            accel.pending_arm = None;
+            accel.armed = None;
+        }
+        assert!(ctx.try_publish_rescue(0, 0, span).is_none());
+        assert_eq!(ctx.stats.snapshot().rescue_published, 3);
+
+        // Kill switch wins over everything.
+        ctx.accel.lock().unwrap().disabled = true;
+        assert!(ctx.try_publish_rescue(0, 0, span).is_none());
     }
 }
