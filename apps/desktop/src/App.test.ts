@@ -7,12 +7,14 @@ import { DEFAULT_LOCALE, LOCALE_STORAGE_KEY } from "./i18n";
 const invokeMock = vi.hoisted(() => vi.fn());
 const listenMock = vi.hoisted(() => vi.fn());
 const getVersionMock = vi.hoisted(() => vi.fn());
+const dialogOpenMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: listenMock.mockResolvedValue(() => undefined),
 }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: getVersionMock }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: dialogOpenMock }));
 
 /** Default happy-path backend: empty task list, no limit, default dir. */
 function mockBackend(): void {

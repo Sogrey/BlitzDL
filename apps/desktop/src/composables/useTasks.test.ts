@@ -125,4 +125,23 @@ describe("useTasks", () => {
     void getGlobalLimit();
     expect(invokeMock).toHaveBeenCalledWith("global_limit");
   });
+
+  it("completed-task file actions forward to the matching IPC commands", async () => {
+    invokeMock.mockResolvedValue([]);
+    const { init, openFile, showInFolder, moveTaskFile, taskFileExists } = useTasks();
+    await init();
+    invokeMock.mockClear();
+
+    void openFile("C:/d/a.zip");
+    expect(invokeMock).toHaveBeenCalledWith("open_file", { path: "C:/d/a.zip" });
+
+    void showInFolder("C:/d/a.zip");
+    expect(invokeMock).toHaveBeenCalledWith("show_in_folder", { path: "C:/d/a.zip" });
+
+    void moveTaskFile(3, "C:/new");
+    expect(invokeMock).toHaveBeenCalledWith("move_task_file", { id: 3, destDir: "C:/new" });
+
+    void taskFileExists(3);
+    expect(invokeMock).toHaveBeenCalledWith("task_file_exists", { id: 3 });
+  });
 });

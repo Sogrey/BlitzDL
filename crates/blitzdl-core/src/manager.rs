@@ -16,8 +16,10 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::engine::{run_task, CancelToken, DownloadOptions, EngineEvent, Outcome, UNKNOWN_SIZE};
+use crate::error::Error;
 use crate::meta::TaskMeta;
 use crate::throttle::Throttle;
+use crate::Result;
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -324,6 +326,54 @@ impl DownloadManager {
 
     pub fn task_info(&self, id: u64) -> Option<TaskInfo> {
         self.inner.tasks.lock().unwrap().get(&id).map(|s| s.info.clone())
+    }
+
+    /// Whether the output file of a task still exists on disk. `None` for
+    /// unknown tasks; only meaningful for completed ones.
+    pub fn task_file_exists(&self, id: u64) -> Option<bool> {
+        let tasks = self.inner.tasks.lock().unwrap();
+        let slot = tasks.get(&id)?;
+        Some(Path::new(&slot.info.output).is_file())
+    }
+
+    /// Move a completed task's output file into `dest_dir` ("save as").
+    ///
+    /// The file is **moved**, not copied: a same-volume rename first, with a
+    /// copy+delete fallback when the rename crosses volumes. Overwriting an
+    /// existing file is refused. Both the in-memory `info.output` and the
+    /// task's [`DownloadOptions`] are rewritten so every later "open" /
+    /// "show in folder" / persistence snapshot points at the new location —
+    /// otherwise the card would keep pointing at a path that no longer
+    /// exists.
+    pub fn move_completed_file(&self, id: u64, dest_dir: &Path) -> Result<TaskInfo> {
+        let mut tasks = self.inner.tasks.lock().unwrap();
+        let Some(slot) = tasks.get_mut(&id) else {
+            return Err(Error::Other(anyhow::anyhow!("任务不存在")));
+        };
+        if slot.info.status != TaskStatus::Completed {
+            return Err(Error::Other(anyhow::anyhow!(
+                "仅已完成任务支持另存为"
+            )));
+        }
+        let src = PathBuf::from(&slot.info.output);
+        if !src.is_file() {
+            return Err(Error::Other(anyhow::anyhow!(
+                "文件不存在或已被移动：{}",
+                src.display()
+            )));
+        }
+        let dest = relocate_file(&src, dest_dir)?;
+        slot.opts.output = dest.clone();
+        slot.info.output = dest.display().to_string();
+        slot.info.updated_at = now_ms();
+        let info = slot.info.clone();
+        drop(tasks);
+        // Let the UI (and the persistence forwarder) pick up the new path.
+        let _ = self
+            .inner
+            .events
+            .send(ManagerEvent::TaskUpdated(info.clone()));
+        Ok(info)
     }
 
     /// Stop a running task; progress is persisted and it can be resumed.
@@ -636,6 +686,46 @@ fn patch_info(slot: &mut TaskSlot, ev: &EngineEvent) {
     }
 }
 
+/// Move `src` into `dest_dir`, keeping its file name. Refuses to overwrite
+/// an existing file. A same-volume move is a rename; when that fails (e.g.
+/// across volumes) it degrades to copy + delete so the semantics stay
+/// "move, not copy" everywhere.
+fn relocate_file(src: &Path, dest_dir: &Path) -> Result<PathBuf> {
+    let name = src
+        .file_name()
+        .ok_or_else(|| Error::Other(anyhow::anyhow!("无法确定文件名：{}", src.display())))?
+        .to_owned();
+    let dest = dest_dir.join(name);
+    if dest.exists() {
+        return Err(Error::Other(anyhow::anyhow!(
+            "目标目录已存在同名文件：{}",
+            dest.display()
+        )));
+    }
+    std::fs::create_dir_all(dest_dir).map_err(|e| {
+        Error::Other(anyhow::anyhow!("无法创建目录 {}：{e}", dest_dir.display()))
+    })?;
+    match std::fs::rename(src, &dest) {
+        Ok(()) => Ok(dest),
+        Err(_) => {
+            // Cross-volume (or locked source): copy, then delete the source.
+            // If only the delete fails we still report the copy so the user
+            // can clean up manually instead of silently ending up with two
+            // files and no error.
+            std::fs::copy(src, &dest).map_err(|e| {
+                Error::Other(anyhow::anyhow!("复制到 {} 失败：{e}", dest.display()))
+            })?;
+            std::fs::remove_file(src).map_err(|e| {
+                Error::Other(anyhow::anyhow!(
+                    "已复制到 {}，但删除原文件失败：{e}（请手动清理）",
+                    dest.display()
+                ))
+            })?;
+            Ok(dest)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -707,5 +797,102 @@ mod tests {
         info.finished_at = Some(2);
         m.restore_task(info, DownloadOptions::default());
         assert_eq!(m.list_tasks()[0].status, TaskStatus::Completed);
+    }
+
+    #[test]
+    fn relocate_moves_file_and_refuses_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("a.txt");
+        std::fs::write(&src, "data").unwrap();
+        let dest_dir = dir.path().join("sub");
+
+        let dest = relocate_file(&src, &dest_dir).unwrap();
+        assert!(dest.is_file(), "moved file exists at the destination");
+        assert!(!src.exists(), "source must be gone — this is a move");
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "data");
+
+        // A second file with the same name is refused; nothing is touched.
+        let src2 = dir.path().join("a.txt"); // recreate under the source name
+        std::fs::write(&src2, "other").unwrap();
+        assert!(relocate_file(&src2, &dest_dir).is_err());
+        assert!(src2.exists(), "refused move leaves the source untouched");
+        assert_eq!(
+            std::fs::read_to_string(&dest).unwrap(),
+            "data",
+            "existing target is not overwritten"
+        );
+    }
+
+    #[test]
+    fn relocate_missing_source_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("nope.txt");
+        let out = dir.path().join("out");
+        assert!(relocate_file(&src, &out).is_err());
+    }
+
+    #[tokio::test]
+    async fn move_completed_file_rewrites_info_and_opts() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("7.zip");
+        std::fs::write(&file, "payload").unwrap();
+
+        let m = DownloadManager::new();
+        let mut info = sample_info(7);
+        info.status = TaskStatus::Completed;
+        info.output = file.display().to_string();
+        let mut opts = DownloadOptions::default();
+        opts.url = info.url.clone();
+        opts.output = file.clone();
+        m.restore_task(info, opts);
+
+        let dest_dir = tempfile::tempdir().unwrap();
+        let moved = m.move_completed_file(7, dest_dir.path()).unwrap();
+        let expected = dest_dir.path().join("7.zip");
+        assert_eq!(PathBuf::from(&moved.output), expected);
+        assert!(expected.is_file());
+        assert!(!file.exists());
+        // Both the persisted-options path and the info path must point at
+        // the new location — otherwise "open" after a restart breaks.
+        assert_eq!(m.task_opts(7).unwrap().output, expected);
+        assert_eq!(m.task_info(7).unwrap().output, moved.output);
+        assert_eq!(
+            std::fs::read_to_string(&expected).unwrap(),
+            "payload",
+            "content survives the move"
+        );
+    }
+
+    #[tokio::test]
+    async fn move_refuses_non_completed_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("5.zip");
+        std::fs::write(&file, "x").unwrap();
+
+        let m = DownloadManager::new();
+        let mut info = sample_info(5); // Downloading → restore_task pauses it
+        info.output = file.display().to_string();
+        let mut opts = DownloadOptions::default();
+        opts.url = info.url.clone();
+        opts.output = file.clone();
+        m.restore_task(info, opts);
+
+        let dest_dir = tempfile::tempdir().unwrap();
+        assert!(m.move_completed_file(5, dest_dir.path()).is_err());
+        assert!(file.exists(), "file must stay in place on refusal");
+    }
+
+    #[tokio::test]
+    async fn move_reports_missing_file() {
+        let m = DownloadManager::new();
+        let mut info = sample_info(3);
+        info.status = TaskStatus::Completed;
+        info.output = "C:\\definitely\\not\\here.zip".into();
+        let mut opts = DownloadOptions::default();
+        opts.url = info.url.clone();
+        opts.output = "C:\\definitely\\not\\here.zip".into();
+        m.restore_task(info, opts);
+        let dest_dir = tempfile::tempdir().unwrap();
+        assert!(m.move_completed_file(3, dest_dir.path()).is_err());
     }
 }

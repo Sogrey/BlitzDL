@@ -5,11 +5,14 @@ import type { ChunkProgress, TaskInfo } from "../types";
 import { hasUnknownSize } from "../types";
 import { fmtBytes, fmtEta, fmtSpeed, percent, statusKey } from "../lib/format";
 
-const props = defineProps<{ task: TaskInfo }>();
+const props = defineProps<{ task: TaskInfo; fileMissing?: boolean }>();
 const emit = defineEmits<{
   (e: "pause", id: number): void;
   (e: "resume", id: number): void;
   (e: "remove", id: number, deleteFiles: boolean): void;
+  (e: "openFile", id: number): void;
+  (e: "showInFolder", id: number): void;
+  (e: "saveAs", id: number): void;
 }>();
 
 const { t } = useI18n();
@@ -24,6 +27,155 @@ const confirmRemove = ref(false);
 const confirmDeleteFiles = ref(false);
 const showSegments = ref(false);
 let resetTimer: number | undefined;
+
+const completed = computed(() => props.task.status === "completed");
+
+// ---- context / hover menu ---------------------------------------------
+// One menu component, two entry points:
+//  * right-click anywhere on the card → full state-aware action list;
+//  * hovering (or clicking) the remove button on a *completed* card →
+//    the two delete options only. "Delete with files" always needs a
+//    second confirming click (armed state) so a stray hover-click cannot
+//    destroy the downloaded file.
+type MenuKind = "context" | "delete";
+type MenuAction =
+  | "pause"
+  | "resume"
+  | "openFile"
+  | "showInFolder"
+  | "saveAs"
+  | "remove"
+  | "removeFiles";
+interface MenuItem {
+  label?: string;
+  action?: MenuAction;
+  danger?: boolean;
+  armed?: boolean;
+  disabled?: boolean;
+  separator?: boolean;
+}
+
+const menu = ref<{ x: number; y: number; kind: MenuKind } | null>(null);
+const armedFiles = ref(false);
+let hoverTimer: number | undefined;
+
+const MENU_W = 230;
+const MENU_ROW_H = 34;
+
+function openMenu(x: number, y: number, kind: MenuKind): void {
+  armedFiles.value = false;
+  const rows = menu.value?.kind === kind && kind === "delete" ? 2 : menuRows(kind);
+  menu.value = {
+    x: Math.max(4, Math.min(x, window.innerWidth - MENU_W - 8)),
+    y: Math.max(4, Math.min(y, window.innerHeight - rows * MENU_ROW_H - 14)),
+    kind,
+  };
+}
+
+function menuRows(kind: MenuKind): number {
+  if (kind === "delete") return 2;
+  if (completed.value) return 6; // 3 file actions + sep + 2 delete
+  return 4; // state action + sep + 2 delete
+}
+
+function closeMenu(): void {
+  menu.value = null;
+  armedFiles.value = false;
+}
+
+function onContextMenu(e: MouseEvent): void {
+  e.preventDefault();
+  openMenu(e.clientX, e.clientY, "context");
+}
+
+/** Hover over the remove button of a completed card → delete menu after a
+ * short intent delay, so passing the pointer across the card does not
+ * flicker menus open. */
+function onRemoveEnter(e: Event): void {
+  if (!completed.value) return;
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  hoverTimer = window.setTimeout(() => {
+    openMenu(rect.left, rect.bottom + 4, "delete");
+  }, 150);
+}
+
+function onRemoveLeave(): void {
+  if (hoverTimer !== undefined) {
+    window.clearTimeout(hoverTimer);
+    hoverTimer = undefined;
+  }
+}
+
+const menuItems = computed<MenuItem[]>(() => {
+  if (!menu.value) return [];
+  const st = props.task.status;
+  const delItems = (): MenuItem[] => [
+    {
+      label: canPause.value ? t("task.menu.cancel") : t("task.menu.remove"),
+      action: "remove",
+    },
+    {
+      label: armedFiles.value
+        ? t("task.menu.confirmFiles")
+        : t("task.menu.removeWithFiles"),
+      action: "removeFiles",
+      danger: true,
+      armed: armedFiles.value,
+    },
+  ];
+  if (menu.value.kind === "delete") return delItems();
+  const items: MenuItem[] = [];
+  if (completed.value) {
+    items.push(
+      { label: t("task.open"), action: "openFile", disabled: props.fileMissing },
+      { label: t("task.openFolder"), action: "showInFolder", disabled: props.fileMissing },
+      { label: t("task.saveAs"), action: "saveAs", disabled: props.fileMissing },
+      { separator: true },
+    );
+  } else if (canPause.value) {
+    items.push({ label: t("task.menu.pause"), action: "pause" });
+  } else if (st === "paused") {
+    items.push({ label: t("task.menu.resume"), action: "resume" });
+  } else if (st === "failed") {
+    items.push({ label: t("task.menu.retry"), action: "resume" });
+  }
+  if (items.length && !items[items.length - 1].separator) {
+    items.push({ separator: true });
+  }
+  items.push(...delItems());
+  return items;
+});
+
+function onMenuAction(action: MenuAction | undefined): void {
+  switch (action) {
+    case "pause":
+      emit("pause", props.task.id);
+      break;
+    case "resume":
+      emit("resume", props.task.id);
+      break;
+    case "openFile":
+      emit("openFile", props.task.id);
+      break;
+    case "showInFolder":
+      emit("showInFolder", props.task.id);
+      break;
+    case "saveAs":
+      emit("saveAs", props.task.id);
+      break;
+    case "remove":
+      emit("remove", props.task.id, false);
+      break;
+    case "removeFiles":
+      if (!armedFiles.value) {
+        armedFiles.value = true; // stay open, wait for the confirming click
+        return;
+      }
+      emit("remove", props.task.id, true);
+      break;
+  }
+  closeMenu();
+}
 
 const unknown = computed(() => hasUnknownSize(props.task));
 const hasSegments = computed(() => props.task.chunks.length > 0);
@@ -176,6 +328,17 @@ function chunkStartPct(c: ChunkProgress): string {
 }
 
 function onRemoveClick(e: MouseEvent): void {
+  if (completed.value) {
+    // Completed cards replace the two-click confirm with the delete menu;
+    // a click also serves as the keyboard/IME-friendly fallback for hover.
+    if (menu.value) {
+      closeMenu();
+    } else {
+      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      openMenu(rect.left, rect.bottom + 4, "delete");
+    }
+    return;
+  }
   if (!confirmRemove.value) {
     confirmRemove.value = true;
     confirmDeleteFiles.value = e.shiftKey;
@@ -190,10 +353,16 @@ function onRemoveClick(e: MouseEvent): void {
   confirmRemove.value = false;
   confirmDeleteFiles.value = false;
 }
+
+function onRemoveMenuLeave(): void {
+  // A hover-opened menu closes when the pointer leaves it; a right-click
+  // menu stays until dismissed (click outside / Esc / action).
+  if (menu.value?.kind === "delete") closeMenu();
+}
 </script>
 
 <template>
-  <div class="card" :class="task.status">
+  <div class="card" :class="task.status" @contextmenu="onContextMenu">
     <div class="head">
       <div class="title">
         <span class="name" :title="task.output">{{ task.filename }}</span>
@@ -203,6 +372,33 @@ function onRemoveClick(e: MouseEvent): void {
         <span v-if="task.checksumAlgo && active" class="chip">{{ task.checksumAlgo }}</span>
       </div>
       <div class="ops">
+        <button
+          v-if="completed"
+          class="op"
+          :disabled="fileMissing"
+          :title="fileMissing ? t('task.fileMissing') : t('task.open')"
+          @click="emit('openFile', task.id)"
+        >
+          ↗
+        </button>
+        <button
+          v-if="completed"
+          class="op"
+          :disabled="fileMissing"
+          :title="fileMissing ? t('task.fileMissing') : t('task.openFolder')"
+          @click="emit('showInFolder', task.id)"
+        >
+          ⌂
+        </button>
+        <button
+          v-if="completed"
+          class="op"
+          :disabled="fileMissing"
+          :title="fileMissing ? t('task.fileMissing') : t('task.saveAs')"
+          @click="emit('saveAs', task.id)"
+        >
+          ⇩
+        </button>
         <button
           v-if="hasSegments"
           class="op seg-toggle"
@@ -228,20 +424,24 @@ function onRemoveClick(e: MouseEvent): void {
         >
           ▶
         </button>
-        <button
-          class="op remove"
-          :class="{ confirm: confirmRemove }"
-          :title="
-            confirmRemove
-              ? confirmDeleteFiles
-                ? t('task.removeConfirmFiles')
-                : t('task.removeConfirmKeep')
-              : t('task.remove')
-          "
-          @click="onRemoveClick"
-        >
-          {{ confirmRemove ? t("task.confirm") : "✕" }}
-        </button>
+        <div class="remove-wrap">
+          <button
+            class="op remove"
+            :class="{ confirm: confirmRemove }"
+            :title="
+              confirmRemove
+                ? confirmDeleteFiles
+                  ? t('task.removeConfirmFiles')
+                  : t('task.removeConfirmKeep')
+                : t('task.remove')
+            "
+            @mouseenter="onRemoveEnter"
+            @mouseleave="onRemoveLeave"
+            @click="onRemoveClick"
+          >
+            {{ confirmRemove ? t("task.confirm") : "✕" }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -323,6 +523,33 @@ function onRemoveClick(e: MouseEvent): void {
     </div>
 
     <div v-if="task.error" class="error-line" :title="task.error">⚠ {{ task.error }}</div>
+
+    <!-- shared popup menu: right-click context menu (state-aware) and the
+         completed-card delete hover menu -->
+    <div v-if="menu" class="menu-backdrop" @mousedown="closeMenu" @contextmenu.prevent="closeMenu" />
+    <div
+      v-if="menu"
+      class="menu"
+      :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
+      tabindex="-1"
+      role="menu"
+      @keydown.esc="closeMenu"
+      @mouseleave="onRemoveMenuLeave"
+    >
+      <template v-for="(item, i) in menuItems" :key="i">
+        <div v-if="item.separator" class="menu-sep" />
+        <button
+          v-else
+          class="menu-item"
+          :class="{ danger: item.danger, armed: item.armed }"
+          :disabled="item.disabled"
+          role="menuitem"
+          @click="onMenuAction(item.action)"
+        >
+          {{ item.label }}
+        </button>
+      </template>
+    </div>
   </div>
 </template>
 
@@ -621,5 +848,69 @@ function onRemoveClick(e: MouseEvent): void {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ---- popup menu (context menu + delete hover dropdown) ---- */
+.remove-wrap {
+  display: inline-flex;
+}
+
+.menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+
+.menu {
+  position: fixed;
+  z-index: 41;
+  min-width: 200px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  outline: none;
+}
+
+.menu-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 2px;
+}
+
+.menu-item {
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s;
+}
+
+.menu-item:hover:not(:disabled) {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.menu-item.danger {
+  color: var(--red);
+}
+
+.menu-item.danger.armed {
+  background: rgba(248, 113, 113, 0.15);
+  font-weight: 600;
+}
+
+.menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 </style>

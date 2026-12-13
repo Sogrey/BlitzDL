@@ -31,10 +31,32 @@ export function useTasks() {
 
   const getGlobalLimit = () => invoke<number | null>("global_limit");
 
+  // Completed-task file actions ("open" / "show in folder" / "save as").
+  const openFile = (path: string) => invoke("open_file", { path });
+  const showInFolder = (path: string) => invoke("show_in_folder", { path });
+  const moveTaskFile = (id: number, destDir: string) =>
+    invoke<string>("move_task_file", { id, destDir });
+  const taskFileExists = (id: number) =>
+    invoke<boolean | null>("task_file_exists", { id });
+
   const rescan = async () => {
     const all = await invoke<TaskInfo[]>("list_tasks");
     tasks.value = new Map(all.map((t) => [t.id, t]));
   };
 
-  return { tasks, list, init, rescan, pause, resume, remove, setGlobalLimit, getGlobalLimit };
+  return {
+    tasks,
+    list,
+    init,
+    rescan,
+    pause,
+    resume,
+    remove,
+    setGlobalLimit,
+    getGlobalLimit,
+    openFile,
+    showInFolder,
+    moveTaskFile,
+    taskFileExists,
+  };
 }

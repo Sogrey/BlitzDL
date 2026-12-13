@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import AddTaskPanel from "./components/AddTaskPanel.vue";
 import TaskCard from "./components/TaskCard.vue";
 import { useTasks } from "./composables/useTasks";
@@ -15,7 +16,21 @@ import type { ResumableEntry } from "./types";
 
 const { t, locale } = useI18n();
 
-const { list, init, rescan, pause, resume, remove, setGlobalLimit, getGlobalLimit } = useTasks();
+const {
+  tasks,
+  list,
+  init,
+  rescan,
+  pause,
+  resume,
+  remove,
+  setGlobalLimit,
+  getGlobalLimit,
+  openFile,
+  showInFolder,
+  moveTaskFile,
+  taskFileExists,
+} = useTasks();
 
 const showAdd = ref(false);
 /** Pending deep-link URLs: one "new task" dialog each, served in order.
@@ -71,6 +86,89 @@ const runningCount = computed(
 const doneCount = computed(
   () => list.value.filter((t) => t.status === "completed").length,
 );
+
+// ---- completed-task file actions ----------------------------------------
+
+/** Tasks whose output file is gone (moved/deleted externally). Their
+ * open / show-in-folder / save-as actions render disabled. */
+const missingFiles = ref(new Set<number>());
+/** ids already probed this session — never re-probe a stable answer. */
+const fileProbed = new Set<number>();
+
+async function probeMissingFiles(): Promise<void> {
+  for (const task of list.value) {
+    if (task.status !== "completed" || fileProbed.has(task.id)) continue;
+    fileProbed.add(task.id);
+    try {
+      const exists = await taskFileExists(task.id);
+      if (exists === false) {
+        missingFiles.value = new Set(missingFiles.value).add(task.id);
+      }
+    } catch {
+      // probe is best-effort; a failed check just leaves actions enabled
+    }
+  }
+}
+
+// Probe as soon as a task reaches "completed" (or when a completed list is
+// restored on startup). Re-keying on the id list keeps this cheap.
+watch(
+  () => list.value.filter((t) => t.status === "completed").map((t) => t.id).join(","),
+  () => void probeMissingFiles(),
+  { immediate: true },
+);
+
+/** Transient error banner for task-file actions (open / reveal / move). */
+const opError = ref("");
+let opErrorTimer: number | undefined;
+function actionFailed(e: unknown): void {
+  opError.value = String(e);
+  window.clearTimeout(opErrorTimer);
+  opErrorTimer = window.setTimeout(() => (opError.value = ""), 5000);
+}
+
+function findTask(id: number) {
+  return tasks.value.get(id);
+}
+
+async function openTaskFile(id: number): Promise<void> {
+  const task = findTask(id);
+  if (!task) return;
+  try {
+    await openFile(task.output);
+  } catch (e) {
+    actionFailed(e);
+  }
+}
+
+async function showTaskInFolder(id: number): Promise<void> {
+  const task = findTask(id);
+  if (!task) return;
+  try {
+    await showInFolder(task.output);
+  } catch (e) {
+    actionFailed(e);
+  }
+}
+
+/** "Save as": pick a directory, MOVE the file there (not a copy) and let the
+ * backend rewrite the task's persisted path so open/reveal keep working. */
+async function saveTaskAs(id: number): Promise<void> {
+  const task = findTask(id);
+  if (!task) return;
+  let destDir: string | null = null;
+  try {
+    destDir = await openDialog({ directory: true, title: t("app.saveAsTitle") });
+  } catch {
+    return; // dialog unavailable (tests / headless) — treat as cancel
+  }
+  if (!destDir) return;
+  try {
+    await moveTaskFile(id, destDir);
+  } catch (e) {
+    actionFailed(e);
+  }
+}
 
 async function onGlobalLimit(value: number | null): Promise<void> {
   await setGlobalLimit(value);
@@ -410,10 +508,19 @@ onUnmounted(() => {
           v-for="t in list"
           :key="t.id"
           :task="t"
+          :file-missing="missingFiles.has(t.id)"
           @pause="pause"
           @resume="resume"
           @remove="(id, del) => remove(id, del)"
+          @open-file="openTaskFile"
+          @show-in-folder="showTaskInFolder"
+          @save-as="saveTaskAs"
         />
+      </div>
+
+      <!-- transient banner for failed file actions (open/reveal/move) -->
+      <div v-if="opError" class="op-error" role="alert">
+        ⚠ {{ t("app.opFailed", { error: opError }) }}
       </div>
 
       <div v-else class="empty">
@@ -562,6 +669,36 @@ onUnmounted(() => {
 
 .upd-error {
   color: #f87171;
+}
+
+.op-error {
+  position: fixed;
+  left: 50%;
+  bottom: 54px;
+  transform: translateX(-50%);
+  max-width: 70vw;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: rgba(20, 22, 28, 0.92);
+  border: 1px solid rgba(248, 113, 113, 0.4);
+  color: #f87171;
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 60;
+  animation: op-error-in 0.15s ease;
+}
+
+@keyframes op-error-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
 }
 
 .limit {

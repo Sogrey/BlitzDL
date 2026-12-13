@@ -30,9 +30,13 @@ function task(partial: Partial<TaskInfo> = {}): TaskInfo {
   };
 }
 
-const mountCard = (taskDef: TaskInfo, locale: Locale = "zh-CN") =>
+const mountCard = (
+  taskDef: TaskInfo,
+  locale: Locale = "zh-CN",
+  extraProps: Record<string, unknown> = {},
+) =>
   mount(TaskCard, {
-    props: { task: taskDef },
+    props: { task: taskDef, ...extraProps },
     global: { plugins: [createTestI18n(locale)] },
   });
 
@@ -156,5 +160,191 @@ describe("TaskCard — progress display", () => {
     const w2 = mountCard(task({ status: "paused" }));
     await w2.findAll("button").find((b) => b.attributes("title") === "继续")!.trigger("click");
     expect(w2.emitted("resume")).toEqual([[1]]);
+  });
+});
+
+describe("TaskCard — completed file actions", () => {
+  const done = () => task({ status: "completed", chunks: [] });
+
+  it("shows open / show-in-folder / save-as buttons on completed cards", () => {
+    const w = mountCard(done());
+    const titles = w.findAll("button").map((b) => b.attributes("title"));
+    expect(titles).toContain("打开");
+    expect(titles).toContain("打开所在文件夹");
+    expect(titles).toContain("另存为…");
+  });
+
+  it("hides the file actions on non-completed cards", () => {
+    const w = mountCard(task()); // downloading
+    const titles = w.findAll("button").map((b) => b.attributes("title"));
+    expect(titles).not.toContain("打开");
+    expect(titles).not.toContain("另存为…");
+  });
+
+  it("disables all three file actions when the file is missing", () => {
+    const w = mountCard(done(), "zh-CN", { fileMissing: true });
+    const titles = w.findAll("button").map((b) => b.attributes("title"));
+    expect(titles.filter((t) => t === "文件不存在或已被移动")).toHaveLength(3);
+    const disabled = w.findAll("button.op").filter((b) => b.attributes("disabled") !== undefined);
+    expect(disabled).toHaveLength(3);
+  });
+
+  it("emits openFile / showInFolder / saveAs with the task id", async () => {
+    const w = mountCard(done());
+    const byTitle = (title: string) =>
+      w.findAll("button").find((b) => b.attributes("title") === title)!;
+    await byTitle("打开").trigger("click");
+    await byTitle("打开所在文件夹").trigger("click");
+    await byTitle("另存为…").trigger("click");
+    expect(w.emitted("openFile")).toEqual([[1]]);
+    expect(w.emitted("showInFolder")).toEqual([[1]]);
+    expect(w.emitted("saveAs")).toEqual([[1]]);
+  });
+});
+
+describe("TaskCard — delete hover menu (completed cards)", () => {
+  const done = () => task({ status: "completed", chunks: [] });
+
+  async function openHoverMenu() {
+    const w = mountCard(done());
+    await w.find("button.remove").trigger("mouseenter");
+    vi.advanceTimersByTime(160);
+    await w.vm.$nextTick();
+    return w;
+  }
+
+  it("opens the delete menu after hovering the remove button for 150ms", async () => {
+    const w = await openHoverMenu();
+    expect(w.find(".menu").exists()).toBe(true);
+    expect(w.findAll(".menu-item").map((b) => b.text())).toEqual([
+      "仅删除任务",
+      "删除任务和已下载文件",
+    ]);
+  });
+
+  it("does not open before the intent delay elapses", async () => {
+    const w = mountCard(done());
+    await w.find("button.remove").trigger("mouseenter");
+    vi.advanceTimersByTime(100);
+    await w.vm.$nextTick();
+    expect(w.find(".menu").exists()).toBe(false);
+  });
+
+  it("点击「仅删除任务」直接执行并关闭菜单", async () => {
+    const w = await openHoverMenu();
+    await w.findAll(".menu-item")[0].trigger("click");
+    expect(w.emitted("remove")).toEqual([[1, false]]);
+    expect(w.find(".menu").exists()).toBe(false);
+  });
+
+  it("删除文件项需要二次确认：第一次进入确认态，第二次才执行", async () => {
+    const w = await openHoverMenu();
+    const danger = w.findAll(".menu-item")[1];
+    expect(danger.text()).toBe("删除任务和已下载文件");
+    await danger.trigger("click");
+    // armed: no emit yet, label switched, menu still open
+    expect(w.emitted("remove")).toBeUndefined();
+    expect(w.findAll(".menu-item")[1].text()).toBe("确认：同时删除文件");
+    await w.findAll(".menu-item")[1].trigger("click");
+    expect(w.emitted("remove")).toEqual([[1, true]]);
+    expect(w.find(".menu").exists()).toBe(false);
+  });
+
+  it("pointer leaving the hover menu closes it", async () => {
+    const w = await openHoverMenu();
+    await w.find(".menu").trigger("mouseleave");
+    expect(w.find(".menu").exists()).toBe(false);
+  });
+
+  it("clicking the remove button also toggles the menu (keyboard fallback)", async () => {
+    const w = mountCard(done());
+    await w.find("button.remove").trigger("click");
+    expect(w.find(".menu").exists()).toBe(true);
+    await w.find("button.remove").trigger("click");
+    expect(w.find(".menu").exists()).toBe(false);
+  });
+
+  it("non-completed cards keep the two-click confirm; no hover menu", async () => {
+    const w = mountCard(task()); // downloading
+    await w.find("button.remove").trigger("mouseenter");
+    vi.advanceTimersByTime(160);
+    await w.vm.$nextTick();
+    expect(w.find(".menu").exists()).toBe(false);
+    const btn = w.find("button.remove");
+    await btn.trigger("click");
+    expect(btn.text()).toBe("确认");
+  });
+});
+
+describe("TaskCard — right-click context menu", () => {
+  it("downloading: 暂停下载 / 取消下载（删除任务）/ 删除任务和已下载文件", async () => {
+    const w = mountCard(task());
+    await w.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });
+    expect(w.findAll(".menu-item").map((b) => b.text())).toEqual([
+      "暂停下载",
+      "取消下载（删除任务）",
+      "删除任务和已下载文件",
+    ]);
+    await w.findAll(".menu-item")[0].trigger("click");
+    expect(w.emitted("pause")).toEqual([[1]]);
+    expect(w.find(".menu").exists()).toBe(false);
+  });
+
+  it("paused: 继续下载 replaces 暂停下载", async () => {
+    const w = mountCard(task({ status: "paused" }));
+    await w.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });
+    const labels = w.findAll(".menu-item").map((b) => b.text());
+    expect(labels).toContain("继续下载");
+    expect(labels).not.toContain("暂停下载");
+    await w.findAll(".menu-item")[0].trigger("click");
+    expect(w.emitted("resume")).toEqual([[1]]);
+  });
+
+  it("failed: the state action is 重新下载（重试）", async () => {
+    const w = mountCard(task({ status: "failed" }));
+    await w.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });
+    expect(w.findAll(".menu-item")[0].text()).toBe("重新下载（重试）");
+  });
+
+  it("completed: file actions + delete options; save-as emits with the id", async () => {
+    const w = mountCard(task({ status: "completed", chunks: [] }));
+    await w.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });
+    expect(w.findAll(".menu-item").map((b) => b.text())).toEqual([
+      "打开",
+      "打开所在文件夹",
+      "另存为…",
+      "仅删除任务",
+      "删除任务和已下载文件",
+    ]);
+    expect(w.findAll(".menu-sep")).toHaveLength(1);
+    await w.findAll(".menu-item")[2].trigger("click");
+    expect(w.emitted("saveAs")).toEqual([[1]]);
+  });
+
+  it("completed with a missing file: the three file actions are disabled", async () => {
+    const w = mountCard(task({ status: "completed", chunks: [] }), "zh-CN", {
+      fileMissing: true,
+    });
+    await w.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });
+    const disabled = w.findAll(".menu-item").filter((b) => b.attributes("disabled") !== undefined);
+    expect(disabled).toHaveLength(3);
+  });
+
+  it("Esc and clicking the backdrop close the menu", async () => {
+    const w = mountCard(task());
+    await w.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });
+    await w.find(".menu").trigger("keydown", { key: "Escape" });
+    expect(w.find(".menu").exists()).toBe(false);
+
+    await w.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });
+    await w.find(".menu-backdrop").trigger("mousedown");
+    expect(w.find(".menu").exists()).toBe(false);
+  });
+
+  it("a right-click context menu does not close on menu mouseleave", async () => {
+    const w = mountCard(task());
+    await w.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });
+    await w.find(".menu").trigger("mouseleave");
+    expect(w.find(".menu").exists()).toBe(true);
   });
 });

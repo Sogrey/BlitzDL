@@ -669,6 +669,97 @@ fn open_in_file_manager(path: String) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Open a downloaded file with the OS default application ("打开").
+#[tauri::command]
+fn open_file(path: String) -> std::result::Result<(), String> {
+    if !std::path::Path::new(&path).is_file() {
+        return Err(format!("文件不存在或已被移动：{path}"));
+    }
+    #[cfg(target_os = "windows")]
+    let prog = "explorer"; // `explorer <file>` delegates to the default handler
+    #[cfg(target_os = "macos")]
+    let prog = "open";
+    #[cfg(target_os = "linux")]
+    let prog = "xdg-open";
+    // Not `status()`: explorer exits with 1 even on success.
+    std::process::Command::new(prog)
+        .arg(&path)
+        .spawn()
+        .map_err(|e| format!("无法打开 {path}：{e}"))?;
+    Ok(())
+}
+
+/// Reveal a file in the OS file manager with the file selected
+/// ("打开所在文件夹"). `open_in_file_manager` opens a directory; this one
+/// points the manager at a file inside it.
+#[tauri::command]
+fn show_in_folder(path: String) -> std::result::Result<(), String> {
+    if !std::path::Path::new(&path).is_file() {
+        return Err(format!("文件不存在或已被移动：{path}"));
+    }
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(format!("/select,{path}"));
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        // `open -R` reveals in Finder with the file selected.
+        let mut c = std::process::Command::new("open");
+        c.arg("-R").arg(&path);
+        c
+    };
+    #[cfg(target_os = "linux")]
+    let mut cmd = {
+        // No /select equivalent: open the containing directory.
+        let dir = std::path::Path::new(&path)
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| path.clone());
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(&dir);
+        c
+    };
+    cmd.spawn().map_err(|e| format!("无法定位 {path}：{e}"))?;
+    Ok(())
+}
+
+/// Move a completed task's output file to a new directory ("另存为" — a
+/// move, not a copy). The rewritten path is persisted immediately so
+/// "open" / "show in folder" keep working after the move, and survive a
+/// restart (the event forwarder only upserts info snapshots, which keep
+/// the stale options record).
+#[tauri::command]
+async fn move_task_file(
+    app: AppHandle,
+    id: u64,
+    dest_dir: String,
+) -> std::result::Result<String, String> {
+    let manager = app.state::<DesktopState>().manager.clone();
+    let info = manager
+        .move_completed_file(id, std::path::Path::new(&dest_dir))
+        .map_err(|e| e.to_string())?;
+    if let Some(store) = app.try_state::<Arc<TaskStore>>() {
+        if let Some(opts) = manager.task_opts(id) {
+            store.upsert(info.clone(), Some(&opts));
+        }
+        if let Err(e) = store.flush() {
+            log::error!("另存为后任务快照落盘失败: {e}");
+        }
+    }
+    log::info!("任务 #{} 另存为 → {}", id, info.output);
+    Ok(info.output)
+}
+
+/// Whether the output file of a task still exists (drives the disabled
+/// state of the completed-task file actions). `None` for unknown tasks.
+#[tauri::command]
+fn task_file_exists(state: State<'_, DesktopState>, id: u64) -> Option<bool> {
+    state.manager.task_file_exists(id)
+}
+
+
 pub fn run() -> Result<()> {
     // Elevated helper child (relaunched via runas with --install-force-ext
     // / --remove-force-ext): do the policy write and exit before any GUI
@@ -880,6 +971,10 @@ pub fn run() -> Result<()> {
         remove_browser_extension_admin,
         open_extensions_page,
         open_in_file_manager,
+        open_file,
+        show_in_folder,
+        move_task_file,
+        task_file_exists,
     ]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -898,6 +993,10 @@ pub fn run() -> Result<()> {
         open_logs_dir,
         open_extensions_page,
         open_in_file_manager,
+        open_file,
+        show_in_folder,
+        move_task_file,
+        task_file_exists,
     ]);
 
     let app = builder
