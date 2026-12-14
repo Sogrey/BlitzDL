@@ -14,6 +14,7 @@ const emit = defineEmits<{
   (e: "showInFolder", id: number): void;
   (e: "saveAs", id: number): void;
   (e: "redownload", id: number): void;
+  (e: "relink", id: number): void;
 }>();
 
 const { t } = useI18n();
@@ -46,6 +47,7 @@ type MenuAction =
   | "showInFolder"
   | "saveAs"
   | "redownload"
+  | "relink"
   | "remove"
   | "removeFiles";
 interface MenuItem {
@@ -143,6 +145,10 @@ const menuItems = computed<MenuItem[]>(() => {
   } else if (st === "failed") {
     items.push({ label: t("task.menu.retry"), action: "resume" });
   }
+  // 换源续传：仅暂停/失败任务可切换到同一文件的镜像地址。
+  if (st === "paused" || st === "failed") {
+    items.push({ label: t("task.menu.relink"), action: "relink" });
+  }
   if (items.length && !items[items.length - 1].separator) {
     items.push({ separator: true });
   }
@@ -169,6 +175,9 @@ function onMenuAction(action: MenuAction | undefined): void {
       break;
     case "redownload":
       emit("redownload", props.task.id);
+      break;
+    case "relink":
+      emit("relink", props.task.id);
       break;
     case "remove":
       emit("remove", props.task.id, false);

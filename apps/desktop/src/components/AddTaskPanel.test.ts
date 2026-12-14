@@ -144,8 +144,7 @@ describe("AddTaskPanel — submit payload", () => {
     expect(w.emitted("close")).toBeTruthy();
   });
 
-  it("surfaces backend errors without closing the dialog", async () => {
-    invokeMock.mockRejectedValue("URL 不能为空");
+  it("surfaces backend errors without closing the dialog", async () => {    invokeMock.mockRejectedValue("URL 不能为空");
     const w = await mountPanel();
     await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(
       "https://example.com/file.zip",
@@ -305,5 +304,48 @@ describe("AddTaskPanel — history duplicate check (2026-12-13 spec)", () => {
       .trigger("click");
     await vi.waitFor(() => expect(w.emitted("added")).toBeTruthy());
     expect(w.find(".dup-box").exists()).toBe(false);
+  });
+});
+
+describe("AddTaskPanel — preserveMtime tri-state", () => {
+  async function submitAndCapture(props: Record<string, unknown> = {}) {
+    invokeMock.mockResolvedValue(9);
+    const w = await mountPanel(props);
+    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(
+      "https://example.com/f.zip",
+    );
+    await w
+      .findAll("button")
+      .find((b) => b.text().includes("开始下载"))!
+      .trigger("click");
+    await vi.waitFor(() => expect(w.emitted("added")).toBeTruthy());
+    return invokeMock.mock.calls.find((c) => c[0] === "add_task")![1].args;
+  }
+
+  it("default follows the global default (payload null, backend resolves)", async () => {
+    const args = await submitAndCapture({ globalPreserveMtime: true });
+    expect(args.preserveMtime).toBeNull();
+  });
+
+  it("an explicit per-task choice overrides the global default", async () => {
+    const w = await mountPanel({ globalPreserveMtime: true });
+    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(
+      "https://example.com/f.zip",
+    );
+    // The radio group lives in the collapsed advanced section — open it.
+    await w
+      .findAll("button")
+      .find((b) => b.text().includes("更多选项") || b.text().includes("收起更多选项"))!
+      .trigger("click");
+    const off = w.find('input[type="radio"][value="off"]');
+    expect(off.exists()).toBe(true);
+    await off.setValue(true);
+    await w
+      .findAll("button")
+      .find((b) => b.text().includes("开始下载"))!
+      .trigger("click");
+    await vi.waitFor(() => expect(w.emitted("added")).toBeTruthy());
+    const args = invokeMock.mock.calls.find((c) => c[0] === "add_task")![1].args;
+    expect(args.preserveMtime).toBe(false);
   });
 });

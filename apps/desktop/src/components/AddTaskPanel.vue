@@ -15,8 +15,11 @@ const props = withDefaults(
     /** e.g. "（还剩 2 个待确认）" — shown in the title when multiple
      * deep-link links are queued behind this dialog. */
     queueLabel?: string;
+    /** Global default for "preserve server mtime"; the per-task
+     * tri-state below follows it when left on "global". */
+    globalPreserveMtime?: boolean;
   }>(),
-  { initialUrl: "", queueLabel: "" },
+  { initialUrl: "", queueLabel: "", globalPreserveMtime: false },
 );
 const emit = defineEmits<{
   (e: "close"): void;
@@ -37,6 +40,11 @@ const userAgent = ref("");
 const headersText = ref("");
 /** Video-page fallback: managed yt-dlp extraction (default on). */
 const allowYtdlp = ref(true);
+/** 保留服务器修改时间：三态——跟随全局 / 开 / 关（单任务优先于全局）。 */
+const preserveMtime = ref<"global" | "on" | "off">("global");
+const preserveMtimeValue = computed(() =>
+  preserveMtime.value === "global" ? null : preserveMtime.value === "on",
+);
 const advanced = ref(false);
 const submitting = ref(false);
 const error = ref("");
@@ -203,6 +211,7 @@ async function submit(force = false): Promise<void> {
         userAgent: userAgent.value.trim() || null,
         headers: parsedHeaders.value.length ? parsedHeaders.value.map(([k, v]) => `${k}: ${v}`) : null,
         allowYtdlp: allowYtdlp.value,
+        preserveMtime: preserveMtimeValue.value,
       },
     });
     emit("added");
@@ -310,6 +319,25 @@ async function submit(force = false): Promise<void> {
               <input v-model="allowYtdlp" type="checkbox" />
               <span>{{ t("addTask.ytdlp") }}</span>
             </label>
+            <div class="check-row" :title="t('addTask.mtimeTitle')">
+              <span>{{ t("addTask.mtime") }}</span>
+              <label class="mtime-opt">
+                <input v-model="preserveMtime" type="radio" value="global" />
+                <span>{{
+                  t("addTask.mtimeFollow", {
+                    value: globalPreserveMtime ? t("addTask.mtimeOn") : t("addTask.mtimeOff"),
+                  })
+                }}</span>
+              </label>
+              <label class="mtime-opt">
+                <input v-model="preserveMtime" type="radio" value="on" />
+                <span>{{ t("addTask.mtimeOn") }}</span>
+              </label>
+              <label class="mtime-opt">
+                <input v-model="preserveMtime" type="radio" value="off" />
+                <span>{{ t("addTask.mtimeOff") }}</span>
+              </label>
+            </div>
             <label class="field">
               <span class="label">{{ t("addTask.headers") }}</span>
               <textarea
@@ -576,6 +604,12 @@ async function submit(force = false): Promise<void> {
   width: 14px;
   height: 14px;
   cursor: pointer;
+}
+
+.mtime-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .check-row:hover {

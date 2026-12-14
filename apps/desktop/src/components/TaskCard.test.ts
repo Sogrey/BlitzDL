@@ -352,6 +352,24 @@ describe("TaskCard — right-click context menu", () => {
     expect(w.findAll(".menu-item")[0].text()).toBe("重新下载（重试）");
   });
 
+  it("paused/failed: 换源续传 item emits relink; other states never show it", async () => {
+    const w = mountCard(task({ status: "paused" }));
+    await w.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });
+    const labels = w.findAll(".menu-item").map((b) => b.text());
+    expect(labels).toContain("换源续传…");
+    // relink sits right after the resume action, before the delete group.
+    await w.findAll(".menu-item")[1].trigger("click");
+    expect(w.emitted("relink")).toEqual([[1]]);
+
+    const f = mountCard(task({ status: "failed" }));
+    await f.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });
+    expect(f.findAll(".menu-item").map((b) => b.text())).toContain("换源续传…");
+
+    const d = mountCard(task()); // downloading
+    await d.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });
+    expect(d.findAll(".menu-item").map((b) => b.text())).not.toContain("换源续传…");
+  });
+
   it("completed: file actions + redownload + delete options; save-as emits with the id", async () => {
     const w = mountCard(task({ status: "completed", chunks: [] }));
     await w.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });

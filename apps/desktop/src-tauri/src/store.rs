@@ -51,6 +51,10 @@ pub struct PersistedOptions {
     checksum: Option<ChecksumSpec>,
     max_retries: u32,
     allow_ytdlp: bool,
+    /// Per-task "preserve server mtime" choice. `None` follows the global
+    /// default; the value is persisted so a restored task keeps it.
+    #[serde(default)]
+    preserve_mtime: Option<bool>,
 }
 
 impl PersistedOptions {
@@ -69,6 +73,7 @@ impl PersistedOptions {
             checksum: opts.checksum.clone(),
             max_retries: opts.max_retries,
             allow_ytdlp: opts.allow_ytdlp,
+            preserve_mtime: opts.preserve_mtime,
         }
     }
 
@@ -90,6 +95,7 @@ impl PersistedOptions {
             checksum: None,
             max_retries: defaults.max_retries,
             allow_ytdlp: defaults.allow_ytdlp,
+            preserve_mtime: None,
         }
     }
 
@@ -112,6 +118,7 @@ impl PersistedOptions {
         o.checksum = self.checksum.clone();
         o.max_retries = self.max_retries;
         o.allow_ytdlp = self.allow_ytdlp;
+        o.preserve_mtime = self.preserve_mtime;
         o.try_resume = true;
         o
     }
@@ -344,6 +351,30 @@ mod tests {
         assert_eq!(rebuilt.threads, 12);
         assert_eq!(rebuilt.headers.len(), 1);
         assert!(rebuilt.try_resume);
+    }
+
+    /// Snapshots written before `preserveMtime` existed must keep loading —
+    /// the field is `#[serde(default)]`, never an error.
+    #[test]
+    fn old_snapshot_without_preserve_mtime_loads_with_default() {
+        let path = temp_path("oldmtime");
+        let store = TaskStore::load(path.clone());
+        store.upsert(info(4, TaskStatus::Paused), Some(&DownloadOptions::default()));
+        store.flush().unwrap();
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let task = &mut v["tasks"][0];
+        task["opts"]
+            .as_object_mut()
+            .unwrap()
+            .remove("preserveMtime")
+            .expect("field must be present before the strip");
+        std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+
+        let reloaded = TaskStore::load(path);
+        let (_, popts) = &reloaded.records()[0];
+        assert_eq!(popts.to_opts().preserve_mtime, None);
     }
 
     #[test]

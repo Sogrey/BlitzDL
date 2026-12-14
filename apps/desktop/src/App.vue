@@ -6,13 +6,14 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import AddTaskPanel from "./components/AddTaskPanel.vue";
+import RelinkDialog from "./components/RelinkDialog.vue";
 import TaskCard from "./components/TaskCard.vue";
 import { useTasks } from "./composables/useTasks";
 import { useUpdater } from "./composables/useUpdater";
 import { otherLocale, persistLocale } from "./i18n";
 import { fmtBytes } from "./lib/format";
 import { isRunning } from "./types";
-import type { ResumableEntry } from "./types";
+import type { ResumableEntry, TaskInfo } from "./types";
 
 const { t, locale } = useI18n();
 
@@ -25,6 +26,8 @@ const {
   resume,
   remove,
   redownload,
+  defaultPreserveMtime,
+  setDefaultPreserveMtime,
   setGlobalLimit,
   getGlobalLimit,
   openFile,
@@ -48,6 +51,10 @@ const extCopied = ref(false);
 const extInstalling = ref(false);
 const extRemoving = ref(false);
 const extResult = ref<{ ok: boolean; text: string } | null>(null);
+/** 换源续传 target: the paused/failed task being switched to a mirror URL. */
+const relinkTarget = ref<TaskInfo | null>(null);
+/** Global default for "preserve server mtime" (per-task choice wins). */
+const globalPreserveMtime = ref(false);
 
 /** Self-update state: the app checks the latest.json published with each
  * Release, verifies the minisign signature, then hands the installer to the
@@ -184,6 +191,21 @@ async function saveTaskAs(id: number): Promise<void> {
 async function onGlobalLimit(value: number | null): Promise<void> {
   await setGlobalLimit(value);
   globalLimitRaw.value = await getGlobalLimit();
+}
+
+/** Global default for "preserve server mtime"; per-task choices override. */
+async function onGlobalPreserveMtime(on: boolean): Promise<void> {
+  globalPreserveMtime.value = on;
+  try {
+    await setDefaultPreserveMtime(on);
+  } catch (e) {
+    opError.value = String(e);
+  }
+}
+
+function openRelink(id: number): void {
+  const task = findTask(id);
+  if (task) relinkTarget.value = task;
 }
 
 async function scanForResumables(): Promise<void> {
@@ -353,6 +375,11 @@ onMounted(async () => {
     defaultDir.value = ".";
   }
   globalLimitRaw.value = await getGlobalLimit();
+  try {
+    globalPreserveMtime.value = await defaultPreserveMtime();
+  } catch {
+    globalPreserveMtime.value = false;
+  }
   // Bundled browser extension path for the install guide (may be absent in dev).
   try {
     extPath.value = (await invoke<string | null>("browser_extension_path")) ?? "";
@@ -415,6 +442,20 @@ onUnmounted(() => {
             </option>
           </select>
         </label>
+        <label class="limit" :title="t('app.preserveMtimeTitle')">
+          <span class="limit-label">{{ t("app.preserveMtime") }}</span>
+          <select
+            :value="globalPreserveMtime"
+            @change="onGlobalPreserveMtime(($event.target as HTMLSelectElement).value === 'true')"
+          >
+            <option :value="false" :selected="!globalPreserveMtime">
+              {{ t("app.preserveMtimeOff") }}
+            </option>
+            <option :value="true" :selected="globalPreserveMtime">
+              {{ t("app.preserveMtimeOn") }}
+            </option>
+          </select>
+        </label>
         <button class="btn ghost small lang-btn" type="button" :title="t('app.language.switch')" @click="toggleLanguage">
           <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
             <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2" />
@@ -468,6 +509,16 @@ onUnmounted(() => {
         @close="onAddClose"
         @added="rescan"
         @locate="locateTask"
+        :global-preserve-mtime="globalPreserveMtime"
+      />
+
+      <!-- 换源续传：paused/failed 任务切换到同一文件的镜像地址 -->
+      <RelinkDialog
+        v-if="relinkTarget"
+        :key="relinkTarget.id"
+        :task="relinkTarget"
+        @close="relinkTarget = null"
+        @done="() => (relinkTarget = null)"
       />
 
       <div v-if="showExtGuide" class="panel ext-panel">
@@ -538,6 +589,7 @@ onUnmounted(() => {
           @resume="resume"
           @remove="(id, del) => remove(id, del)"
           @redownload="redownload"
+        @relink="openRelink"
           @open-file="openTaskFile"
           @show-in-folder="showTaskInFolder"
           @save-as="saveTaskAs"

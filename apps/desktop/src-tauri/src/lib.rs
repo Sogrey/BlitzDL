@@ -111,6 +111,9 @@ struct AddTaskArgs {
     headers: Option<Vec<String>>,
     /// Allow the managed yt-dlp fallback for video pages (default true).
     allow_ytdlp: Option<bool>,
+    /// Per-task "preserve server mtime" choice: `None` follows the global
+    /// default, `Some(bool)` overrides it.
+    preserve_mtime: Option<bool>,
 }
 
 #[tauri::command]
@@ -179,6 +182,7 @@ async fn add_task(
     if let Some(allow) = args.allow_ytdlp {
         opts.allow_ytdlp = allow;
     }
+    opts.preserve_mtime = args.preserve_mtime;
     // Persist the resumable options before handing them to the manager, so a
     // restart can rebuild the task with the same headers/proxy/checksum.
     let opts_for_store = opts.clone();
@@ -236,6 +240,63 @@ fn global_limit(state: State<'_, DesktopState>) -> Option<u64> {
         0 => None,
         v => Some(v),
     }
+}
+
+// ---- global defaults (settings.json) --------------------------------------
+
+/// Global defaults persisted next to tasks.json. Deliberately tiny and
+/// self-contained: a missing/corrupt file just means "factory defaults".
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct AppSettings {
+    /// Default for the per-task "preserve server mtime" option; an explicit
+    /// per-task choice always wins.
+    default_preserve_mtime: bool,
+}
+
+fn settings_path(app: &AppHandle) -> std::result::Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("cannot resolve app data dir: {e}"))?;
+    Ok(dir.join("settings.json"))
+}
+
+fn read_settings(app: &AppHandle) -> AppSettings {
+    let Ok(path) = settings_path(app) else {
+        return AppSettings::default();
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_settings(app: &AppHandle, settings: &AppSettings) -> std::result::Result<(), String> {
+    let path = settings_path(app)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    std::fs::write(path, json).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn default_preserve_mtime(app: AppHandle, state: State<'_, DesktopState>) -> bool {
+    // The manager holds the live value (the settings file may not exist yet).
+    let _ = app;
+    state.manager.default_preserve_mtime()
+}
+
+#[tauri::command]
+fn set_default_preserve_mtime(app: AppHandle, state: State<'_, DesktopState>, on: bool) -> std::result::Result<(), String> {
+    state.manager.set_default_preserve_mtime(on);
+    write_settings(
+        &app,
+        &AppSettings {
+            default_preserve_mtime: on,
+        },
+    )
 }
 
 #[tauri::command]
@@ -734,6 +795,110 @@ async fn redownload_task(app: AppHandle, id: u64) -> std::result::Result<bool, S
     Ok(manager.redownload_task(id))
 }
 
+// ---- 换源续传（relink） -----------------------------------------------------
+
+/// Pre-check result for switching a paused/failed task to a new URL. `ok`
+/// mirrors the manager's acceptance rules so the dialog can show exactly
+/// what would happen before the user commits.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RelinkCheck {
+    ok: bool,
+    reason: Option<String>,
+    /// New source's reported size (when the server reports one).
+    total: Option<u64>,
+    supports_range: bool,
+}
+
+fn build_relink_opts(manager: &DownloadManager, id: u64, new_url: &str) -> std::result::Result<DownloadOptions, String> {
+    let info = manager
+        .task_info(id)
+        .ok_or_else(|| "任务不存在".to_string())?;
+    let mut opts = manager.task_opts(id).ok_or_else(|| "任务参数缺失".to_string())?;
+    if info.total == 0 || info.total == blitzdl_core::engine::UNKNOWN_SIZE {
+        return Err("原任务大小未知，无法比对，拒绝换源".into());
+    }
+    opts.url = new_url.to_string();
+    Ok(opts)
+}
+
+#[tauri::command]
+async fn probe_relink(
+    app: AppHandle,
+    id: u64,
+    new_url: String,
+) -> std::result::Result<RelinkCheck, String> {
+    let manager = app.state::<DesktopState>().manager.clone();
+    let Some(info) = manager.task_info(id) else {
+        return Err("任务不存在".into());
+    };
+    let opts = build_relink_opts(&manager, id, &new_url)?;
+    let probe = blitzdl_core::engine::probe_url(&opts)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(total) = probe.total else {
+        return Ok(RelinkCheck {
+            ok: false,
+            reason: Some("新源未报告文件大小（流式响应），无法换源".into()),
+            total: None,
+            supports_range: probe.supports_range,
+        });
+    };
+    if total != info.total {
+        return Ok(RelinkCheck {
+            ok: false,
+            reason: Some(format!(
+                "新源大小与原任务不一致（新 {total} / 原 {}），已拒绝",
+                info.total
+            )),
+            total: probe.total,
+            supports_range: probe.supports_range,
+        });
+    }
+    if !probe.supports_range {
+        return Ok(RelinkCheck {
+            ok: false,
+            reason: Some("新源不支持断点续传（Range），换源将丢弃现有进度，已拒绝".into()),
+            total: probe.total,
+            supports_range: false,
+        });
+    }
+    Ok(RelinkCheck {
+        ok: true,
+        reason: None,
+        total: probe.total,
+        supports_range: true,
+    })
+}
+
+/// Switch a paused/failed task to a new URL of the same file. The engine
+/// adopts the saved progress (size/Range checks enforced in the manager)
+/// and records the new URL + validator in the sidecar on the next save.
+#[tauri::command]
+async fn relink_task(
+    app: AppHandle,
+    id: u64,
+    new_url: String,
+) -> std::result::Result<(), String> {
+    let manager = app.state::<DesktopState>().manager.clone();
+    let opts = build_relink_opts(&manager, id, &new_url)?;
+    let probe = blitzdl_core::engine::probe_url(&opts)
+        .await
+        .map_err(|e| e.to_string())?;
+    manager.relink_task(id, &new_url, probe)?;
+    if let Some(store) = app.try_state::<Arc<TaskStore>>() {
+        if let Some(info) = manager.task_info(id) {
+            let opts = manager.task_opts(id).unwrap_or_else(DownloadOptions::default);
+            store.upsert(info, Some(&opts));
+            if let Err(e) = store.flush() {
+                log::error!("换源后任务快照落盘失败: {e}");
+            }
+        }
+    }
+    log::info!("任务 #{id} 换源续传 → {}", redact_url(&new_url));
+    Ok(())
+}
+
 /// Move a completed task's output file to a new directory ("另存为" — a
 /// move, not a copy). The rewritten path is persisted immediately so
 /// "open" / "show in folder" keep working after the move, and survive a
@@ -882,6 +1047,16 @@ pub fn run() -> Result<()> {
             store.clone().spawn_flusher();
             app.manage(store);
 
+            // ---- global defaults --------------------------------------
+            // settings.json currently holds only the mtime default; a
+            // missing/corrupt file just means factory defaults.
+            {
+                let settings = read_settings(app.handle());
+                app.state::<DesktopState>()
+                    .manager
+                    .set_default_preserve_mtime(settings.default_preserve_mtime);
+            }
+
             // Dev builds can't rely on the installer having registered the
             // protocol; register it for the current user (HKCU). Release
             // builds get it from the NSIS template (deep_link_protocols).
@@ -1008,6 +1183,10 @@ pub fn run() -> Result<()> {
         move_task_file,
         task_file_exists,
         redownload_task,
+        probe_relink,
+        relink_task,
+        default_preserve_mtime,
+        set_default_preserve_mtime,
     ]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -1031,6 +1210,10 @@ pub fn run() -> Result<()> {
         move_task_file,
         task_file_exists,
         redownload_task,
+        probe_relink,
+        relink_task,
+        default_preserve_mtime,
+        set_default_preserve_mtime,
     ]);
 
     let app = builder

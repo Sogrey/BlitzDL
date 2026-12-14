@@ -27,6 +27,23 @@ export function useTasks() {
   const remove = (id: number, deleteFiles: boolean) =>
     invoke("remove_task", { id, deleteFiles });
   const redownload = (id: number) => invoke("redownload_task", { id });
+
+  /** 换源续传: pre-check a new URL (size + Range) without switching. */
+  const probeRelink = (id: number, newUrl: string) =>
+    invoke<{
+      ok: boolean;
+      reason: string | null;
+      total: number | null;
+      supportsRange: boolean;
+    }>("probe_relink", { id, newUrl });
+  /** 换源续传: switch a paused/failed task to a new URL of the same file. */
+  const relinkTask = (id: number, newUrl: string) =>
+    invoke<void>("relink_task", { id, newUrl });
+
+  /** Global default for "preserve server mtime" (per-task choice wins). */
+  const defaultPreserveMtime = () => invoke<boolean>("default_preserve_mtime");
+  const setDefaultPreserveMtime = (on: boolean) =>
+    invoke<void>("set_default_preserve_mtime", { on });
   const setGlobalLimit = (bytesPerSec: number | null) =>
     invoke("set_global_limit", { bytesPerSec });
 
@@ -52,9 +69,13 @@ export function useTasks() {
     rescan,
     pause,
     resume,
-    remove,
-    redownload,
-    setGlobalLimit,
+  remove,
+  redownload,
+  probeRelink,
+  relinkTask,
+  defaultPreserveMtime,
+  setDefaultPreserveMtime,
+  setGlobalLimit,
     getGlobalLimit,
     openFile,
     showInFolder,
