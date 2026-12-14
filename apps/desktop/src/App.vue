@@ -611,7 +611,10 @@ onUnmounted(() => {
         ⚠ {{ t("app.opFailed", { error: opError }) }}
       </div>
 
-      <div v-else class="empty">
+      <!-- Empty state. NOT `v-else`: the preceding sibling is the opError
+           banner (v-if="opError"), so `v-else` would have meant "no error"
+           and shown the placeholder even when tasks exist (踩坑 #21). -->
+      <div v-if="!list.length" class="empty">
         <svg viewBox="0 0 24 24" width="56" height="56" aria-hidden="true">
           <path
             d="M13 2 4.5 13.5H11l-1.5 8.5L19.5 10.5H13z"

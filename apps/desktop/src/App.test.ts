@@ -225,4 +225,22 @@ describe("App — completed-task file actions", () => {
     await vi.waitFor(() => expect(card().props("fileMissing")).toBe(false));
     expect(card().findAll("button.op")[0]?.attributes("disabled")).toBeUndefined();
   });
+
+  it("hides the empty-state placeholder as soon as any task exists", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      switch (cmd) {
+        case "list_tasks":
+          return Promise.resolve([completedTask()]);
+        default:
+          return Promise.resolve(null);
+      }
+    });
+
+    const w = await mountApp();
+    expect(w.findComponent(TaskCard).exists()).toBe(true);
+    // Regression: this used to be `v-else`, bound to the opError banner
+    // (`v-if="opError"`) right above it — so "还没有下载任务" showed even
+    // with a full list (v0.3.13..v0.3.16, 踩坑 #21).
+    expect(w.find(".empty").exists()).toBe(false);
+  });
 });
