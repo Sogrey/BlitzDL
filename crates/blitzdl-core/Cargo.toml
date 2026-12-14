@@ -19,6 +19,9 @@ sha2 = { workspace = true }
 sha1 = { workspace = true }
 md-5 = { workspace = true }
 hex = { workspace = true }
+# Parse the server's `Last-Modified` (IMF-fixdate) for the optional
+# "preserve server mtime" feature; already in the tree via hyper.
+httpdate = "1"
 aes = { workspace = true }
 cbc = { workspace = true }
 url = { workspace = true }
@@ -26,6 +29,7 @@ log = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+httpdate = "1"
 tokio = { workspace = true, features = ["test-util"] }
 aes = { workspace = true }
 cbc = { workspace = true }

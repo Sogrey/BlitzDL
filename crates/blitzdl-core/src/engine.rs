@@ -286,7 +286,8 @@ macro_rules! ev_send {
 
 #[derive(Clone, Debug)]
 pub struct DownloadOptions {
-    /// URL to download. Immutable across resumptions (stored in meta).
+    /// URL to download. Relink (“换源续传”) may replace it on a paused/failed
+    /// task — the sidecar's URL is rewritten on the next save.
     pub url: String,
     /// Output path. If `output_is_dir`, the resolved filename is appended.
     pub output: PathBuf,
@@ -319,6 +320,15 @@ pub struct DownloadOptions {
     /// Allow the managed yt-dlp fallback when a URL turns out to be a video
     /// page with no media link in its markup (auto-downloads the binary).
     pub allow_ytdlp: bool,
+    /// Relink only: adopt saved progress even when the sidecar's validator
+    /// (ETag/Last-Modified) differs from the new URL's probe. Must ONLY be
+    /// set on an explicit user-confirmed URL switch to a mirror of the same
+    /// file — a normal resume keeps strict validator equality.
+    pub allow_validator_change: bool,
+    /// `Some(true/false)` — explicit per-task choice (UI checkbox / CLI
+    /// flag). `None` — follow the caller's global default; the engine treats
+    /// `None` as `false`.
+    pub preserve_mtime: Option<bool>,
 }
 
 impl Default for DownloadOptions {
@@ -341,6 +351,8 @@ impl Default for DownloadOptions {
             connect_timeout: Duration::from_secs(15),
             request_timeout: Duration::from_secs(60),
             allow_ytdlp: true,
+            allow_validator_change: false,
+            preserve_mtime: None,
         }
     }
 }
@@ -391,6 +403,9 @@ struct Probe {
     supports_range: bool,
     validator: Option<String>,
     filename: Option<String>,
+    /// Raw `Last-Modified` header (IMF-fixdate), used to restore the file's
+    /// server-side mtime when the task opts in (`preserve_mtime`).
+    last_modified: Option<String>,
 }
 
 fn strong_validator(headers: &HeaderMap) -> Option<String> {
@@ -455,6 +470,18 @@ fn apply_headers(
     Ok(req)
 }
 
+/// True when the response carries `cf-mitigated: challenge` — a
+/// human-verification wall (Cloudflare or similar). BlitzDL detects but
+/// never bypasses it (same compliance line as web_fetch): the request is a
+/// permanent failure and must not burn the retry budget.
+pub(crate) fn cf_challenge(headers: &HeaderMap) -> bool {
+    headers
+        .get("cf-mitigated")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().eq_ignore_ascii_case("challenge"))
+        .unwrap_or(false)
+}
+
 async fn probe_target(client: &Client, opts: &DownloadOptions) -> Result<Probe> {
     let req = apply_headers(
         client
@@ -467,6 +494,12 @@ async fn probe_target(client: &Client, opts: &DownloadOptions) -> Result<Probe> 
     )?;
     let resp = req.send().await?;
     let status = resp.status();
+    let h = resp.headers().clone();
+    // A human-verification wall must be recognized regardless of the status
+    // code — CDNs answer it with 403 (and sometimes 200 interstitials).
+    if cf_challenge(&h) {
+        return Err(Error::BlockedByChallenge);
+    }
 
     if status == StatusCode::RANGE_NOT_SATISFIABLE {
         // Some servers reject a 0-byte probe; retry as a plain GET.
@@ -476,9 +509,7 @@ async fn probe_target(client: &Client, opts: &DownloadOptions) -> Result<Probe> 
         return Err(resp.error_for_status().unwrap_err().into());
     }
 
-    let h = resp.headers().clone();
     drop(resp);
-
     let probe = classify_headers(&h, status == StatusCode::PARTIAL_CONTENT);
     Ok(probe)
 }
@@ -488,10 +519,14 @@ async fn probe_target(client: &Client, opts: &DownloadOptions) -> Result<Probe> 
 async fn probe_plain(client: &Client, opts: &DownloadOptions) -> Result<Probe> {
     let req = apply_headers(client.get(&opts.url), opts)?;
     let resp = req.send().await?;
-    if !resp.status().is_success() {
+    let status = resp.status();
+    let h = resp.headers().clone();
+    if cf_challenge(&h) {
+        return Err(Error::BlockedByChallenge);
+    }
+    if !status.is_success() {
         return Err(resp.error_for_status().unwrap_err().into());
     }
-    let h = resp.headers().clone();
     drop(resp);
     Ok(classify_headers(&h, false))
 }
@@ -517,12 +552,45 @@ fn classify_headers(h: &HeaderMap, saw_206: bool) -> Probe {
     });
 
     let supports_range = saw_206;
+    let last_modified = h
+        .get(LAST_MODIFIED)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     Probe {
         total,
         supports_range,
         validator,
         filename,
+        last_modified,
     }
+}
+
+/// Public probe result: everything a caller needs to pre-check a URL before
+/// switching a paused task onto it (relink 换源续传).
+#[derive(Debug, Clone)]
+pub struct UrlProbe {
+    /// Reported total size (`None` when the server streams without length).
+    pub total: Option<u64>,
+    /// Whether the server honours `Range` requests (resumable).
+    pub supports_range: bool,
+    /// Strong validator (ETag / Last-Modified) for `If-Range` on the new URL.
+    pub validator: Option<String>,
+}
+
+/// Probe a URL without starting a download: `Range: bytes=0-0` first with a
+/// plain-GET fallback, same header classification (and `cf-mitigated`
+/// detection) as the engine's own probe.
+pub async fn probe_url(opts: &DownloadOptions) -> Result<UrlProbe> {
+    let mut o = opts.clone();
+    o.threads = 1; // one-shot probe: keep the connection pool tiny
+    let client = build_client(&o)?;
+    let probe = probe_target(&client, &o).await?;
+    Ok(UrlProbe {
+        total: probe.total,
+        supports_range: probe.supports_range,
+        validator: probe.validator,
+    })
 }
 
 // -------------------------------------------------------------- shared ctx --
@@ -544,6 +612,10 @@ struct SharedCtx {
     accel: Mutex<AccelState>,
     /// Upper bound for concurrently running rescue workers.
     rescue_cap: u32,
+    /// Set when an owner worker hits a hard (non-cancel) failure: idle
+    /// workers waiting for rescue windows must exit promptly, otherwise the
+    /// failed chunk never completes and the task can never join its handles.
+    hard_failure: AtomicBool,
     /// Output file name for logging (never the URL — it may carry tokens).
     filename: String,
     /// Task-wide diagnostics counters, mirrored to `Progress` events.
@@ -813,8 +885,16 @@ pub async fn run_download(
             .await
         {
             Ok(bytes) => {
-                let checksum_ok =
-                    finalize_and_complete(opts, &events, &output, bytes, started, false).await?;
+                let checksum_ok = finalize_and_complete(
+                    opts,
+                    &events,
+                    &output,
+                    bytes,
+                    started,
+                    false,
+                    probe.last_modified.as_deref(),
+                )
+                .await?;
                 return Ok(Outcome::Completed {
                     output,
                     bytes,
@@ -866,7 +946,16 @@ pub async fn run_download(
                 limit_bps,
             }
         );
-        let checksum_ok = finalize_and_complete(opts, &events, &output, 0, started, true).await?;
+        let checksum_ok = finalize_and_complete(
+            opts,
+            &events,
+            &output,
+            0,
+            started,
+            true,
+            probe.last_modified.as_deref(),
+        )
+        .await?;
         return Ok(Outcome::Completed {
             output,
             bytes: 0,
@@ -902,10 +991,14 @@ pub async fn run_download(
 
         // Adopt saved progress only when it matches the current resource:
         // same total, same validator, both sides support ranges, no holes.
+        // A relink (“换源续传”) deliberately switches URLs to a mirror of the
+        // same file: with `allow_validator_change` the validator equality is
+        // waived (size/range/file checks still apply), and the very next
+        // sidecar save records the new URL + validator.
         let mut chunks: Option<Vec<ChunkState>> = None;
         if let Some(m) = resume_meta.take() {
             if m.total_size == total
-                && m.validator == probe.validator
+                && (m.validator == probe.validator || opts.allow_validator_change)
                 && m.supports_range
                 && probe.supports_range
                 && !m.stream_without_length
@@ -973,6 +1066,7 @@ pub async fn run_download(
             rescue_active: AtomicU32::new(0),
             accel: Mutex::new(AccelState::default()),
             rescue_cap: chunks.len().max(1) as u32,
+            hard_failure: AtomicBool::new(false),
             filename: output
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -1083,8 +1177,16 @@ pub async fn run_download(
             return Err(err);
         }
 
-        let checksum_ok =
-            finalize_and_complete(opts, &events, &output, total, started, true).await?;
+        let checksum_ok = finalize_and_complete(
+            opts,
+            &events,
+            &output,
+            total,
+            started,
+            true,
+            probe.last_modified.as_deref(),
+        )
+        .await?;
         return Ok(Outcome::Completed {
             output,
             bytes: total,
@@ -1144,6 +1246,7 @@ async fn finalize_and_complete(
     bytes: u64,
     started: Instant,
     remove_sidecar: bool,
+    last_modified: Option<&str>,
 ) -> Result<bool> {
     // Windows: antivirus real-time protection briefly holds the freshly
     // written file (os error 32 / 5). Retry for a few seconds instead of
@@ -1195,6 +1298,7 @@ async fn finalize_and_complete(
     if remove_sidecar {
         TaskMeta::remove_for(output);
     }
+    apply_server_mtime(opts, output, last_modified);
     ev_send!(
         events,
         EngineEvent::Completed {
@@ -1205,6 +1309,30 @@ async fn finalize_and_complete(
         }
     );
     Ok(checksum_ok)
+}
+
+/// Restore the output's mtime from the server's `Last-Modified` when the
+/// task opted in. Best-effort: an unparseable date or a failed write only
+/// logs at debug level and never fails the completed download.
+fn apply_server_mtime(opts: &DownloadOptions, output: &Path, last_modified: Option<&str>) {
+    if !opts.preserve_mtime.unwrap_or(false) {
+        return;
+    }
+    let Some(raw) = last_modified else {
+        return;
+    };
+    let parsed = httpdate::parse_http_date(raw);
+    if parsed.is_err() {
+        log::debug!("{}：Last-Modified 无法解析，保留本地修改时间（{raw}）", output.display());
+        return;
+    }
+    let result = std::fs::OpenOptions::new()
+        .write(true)
+        .open(output)
+        .and_then(|f| f.set_modified(parsed.unwrap()));
+    if let Err(e) = result {
+        log::debug!("{}：设置修改时间失败：{e}", output.display());
+    }
 }
 
 fn spawn_ticker(
@@ -1347,6 +1475,9 @@ async fn stream_without_length(
         let req = apply_headers(client.get(&opts.url), opts)?;
         let resp = req.send().await?;
         let status = resp.status();
+        if cf_challenge(resp.headers()) {
+            return Err(Error::BlockedByChallenge);
+        }
         if status.is_server_error() {
             retries += 1;
             stats.retries.fetch_add(1, Ordering::Relaxed);
@@ -1459,7 +1590,14 @@ async fn run_chunk_worker(
     slow_rescue: bool,
 ) -> Result<()> {
     loop {
-        run_one_chunk(idx, &client, &opts, &output, &throttle, &cancel, &ctx, &validator, slow_rescue).await?;
+        let r =
+            run_one_chunk(idx, &client, &opts, &output, &throttle, &cancel, &ctx, &validator, slow_rescue).await;
+        if let Err(e) = &r {
+            if !matches!(e, Error::Cancelled | Error::ResourceChanged) {
+                ctx.hard_failure.store(true, Ordering::SeqCst);
+            }
+        }
+        r?;
         if !slow_rescue {
             return Ok(());
         }
@@ -1476,6 +1614,11 @@ async fn run_chunk_worker(
         let w = loop {
             if let Some(w) = ctx.take_rescue() {
                 break w;
+            }
+            if ctx.hard_failure.load(Ordering::SeqCst) {
+                // Another owner failed hard: this task is over, no point
+                // waiting for windows that will never be published.
+                return Ok(());
             }
             if !ctx.has_unfinished() {
                 return Ok(());
@@ -1646,6 +1789,13 @@ async fn run_one_chunk_from(
         };
 
         let status = resp.status();
+        // Human-verification wall: permanent failure, the retry budget stays
+        // untouched (see `Error::BlockedByChallenge`). Applies to owner and
+        // rescue connections alike — if the CDN challenges everything, the
+        // task cannot proceed.
+        if cf_challenge(resp.headers()) {
+            return Err(Error::BlockedByChallenge);
+        }
         match status {
             StatusCode::PARTIAL_CONTENT => {
                 // Body starts at `cursor`. Fall through to streaming.
@@ -1879,6 +2029,7 @@ mod tests {
             rescue_active: AtomicU32::new(0),
             accel: Mutex::new(AccelState::default()),
             rescue_cap: 4,
+            hard_failure: AtomicBool::new(false),
             filename: "gate.bin".into(),
             stats: TaskStats::default(),
         };

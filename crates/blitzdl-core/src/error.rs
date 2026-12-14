@@ -36,6 +36,13 @@ pub enum Error {
     #[error("unsupported proxy `{0}` (expect http://, https:// or socks5://)")]
     BadProxy(String),
 
+    /// The server answered with `cf-mitigated: challenge` — a human-verification
+    /// wall (Cloudflare or similar). BlitzDL detects but never bypasses it:
+    /// a permanent failure, no retry budget is burned. The user should switch
+    /// to a mirror or fetch a direct link in a browser.
+    #[error("目标站要求人机验证（cf-mitigated: challenge），下载器不绕过；请换用镜像直链或在浏览器中获取直链后重试")]
+    BlockedByChallenge,
+
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }

@@ -673,6 +673,11 @@ pub(crate) fn apply_headers(req: reqwest::RequestBuilder, opts: &DownloadOptions
 async fn fetch_text(client: &reqwest::Client, opts: &DownloadOptions, url: &str) -> Result<String> {
     let resp = apply_headers(client.get(url), opts).send().await?;
     if !resp.status().is_success() {
+        // A human-verification wall is a permanent failure, not a retryable
+        // one — recognize it before generic status handling.
+        if crate::engine::cf_challenge(resp.headers()) {
+            return Err(Error::BlockedByChallenge);
+        }
         return Err(Error::Other(anyhow::anyhow!(
             "playlist request failed with {}",
             resp.status()
@@ -704,6 +709,9 @@ async fn fetch_bytes(
 ) -> Result<Vec<u8>> {
     let resp = apply_headers(client.get(url), opts).send().await?;
     if !resp.status().is_success() {
+        if crate::engine::cf_challenge(resp.headers()) {
+            return Err(Error::BlockedByChallenge);
+        }
         return Err(Error::Other(anyhow::anyhow!(
             "request for {url} failed with {}",
             resp.status()
@@ -792,6 +800,9 @@ async fn download_segment(
         let resp = apply_headers(client.get(&seg.uri), opts).send().await;
         match resp {
             Ok(r) if r.status().is_success() => {
+                if crate::engine::cf_challenge(r.headers()) {
+                    return Err(Error::BlockedByChallenge);
+                }
                 let mut bytes = r.bytes().await?.to_vec();
                 throttle.acquire(bytes.len()).await;
                 if let (Encryption::Aes128 { iv, .. }, Some(key)) = (&seg.key, aes_key) {

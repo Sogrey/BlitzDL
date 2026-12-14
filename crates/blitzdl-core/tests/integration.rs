@@ -31,6 +31,8 @@ struct ServerState {
     data: Mutex<Vec<u8>>,
     etag: Mutex<String>,
     support_range: bool,
+    /// Total requests served — lets tests assert which server was used.
+    served: AtomicUsize,
 }
 
 impl TestServer {
@@ -41,6 +43,7 @@ impl TestServer {
             data: Mutex::new(data),
             etag: Mutex::new("\"v1\"".to_string()),
             support_range,
+            served: AtomicUsize::new(0),
         });
         let st = state.clone();
         let handle = std::thread::spawn(move || {
@@ -65,9 +68,15 @@ impl TestServer {
         *self.state.data.lock().unwrap() = data;
         *self.state.etag.lock().unwrap() = etag.to_string();
     }
+
+    /// Requests served so far (probe + workers + rescues).
+    fn served(&self) -> usize {
+        self.state.served.load(Ordering::SeqCst)
+    }
 }
 
 fn serve_conn(stream: TcpStream, st: &ServerState) {
+    st.served.fetch_add(1, Ordering::SeqCst);
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).is_err() {
@@ -117,7 +126,7 @@ fn serve_conn(stream: TcpStream, st: &ServerState) {
             let b = b.min(data.len() as u64 - 1);
             let body = &data[a as usize..=(b as usize)];
             let header = format!(
-                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nAccept-Ranges: bytes\r\nETag: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nAccept-Ranges: bytes\r\nETag: {}\r\nLast-Modified: {LAST_MODIFIED}\r\nConnection: close\r\n\r\n",
                 body.len(),
                 a,
                 b,
@@ -133,7 +142,7 @@ fn serve_conn(stream: TcpStream, st: &ServerState) {
         }
         None => {
             let header = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: {}\r\nETag: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: {}\r\nETag: {}\r\nLast-Modified: {LAST_MODIFIED}\r\nConnection: close\r\n\r\n",
                 data.len(),
                 if st.support_range { "bytes" } else { "none" },
                 etag
@@ -179,6 +188,9 @@ fn quiet_events() -> (
 ) {
     tokio::sync::mpsc::unbounded_channel()
 }
+
+/// Fixed `Last-Modified` the test server reports (mtime tests assert it).
+const LAST_MODIFIED: &str = "Wed, 21 Oct 2026 07:28:00 GMT";
 
 /// Drive a download until `downloaded` exceeds the threshold, then cancel.
 /// Returns the engine outcome under test.
@@ -938,4 +950,223 @@ async fn manager_roundtrip() {
     }
     assert_eq!(std::fs::read(&out).unwrap(), data);
     assert_eq!(manager.active_count(), 0);
+}
+
+// ----------------------------------------------------------------- relink --
+
+/// Whether any `Resolved` event reported the run as a sidecar resume.
+fn saw_resumed(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<EngineEvent>,
+) -> bool {
+    let mut resumed = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let EngineEvent::Resolved { resumed: r, .. } = ev {
+            resumed = r;
+        }
+    }
+    resumed
+}
+
+/// 换源续传: a paused task's saved progress may only be adopted on a
+/// DIFFERENT URL (mirror of the same file, different validator) when the
+/// caller explicitly allows the validator change. Without the flag the
+/// strict If-Range equality must restart from zero — never mix content.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relink_adopts_progress_on_new_url_only_with_flag() {
+    let data = pattern_data(512 * 1024);
+    let a = TestServer::new(data.clone(), true);
+    let b = TestServer::new(data.clone(), true);
+    b.set_data(data.clone(), "\"mirror-b\""); // different validator than A
+
+    let out = temp_file("relink.bin");
+
+    // Partial download from A, interrupted mid-way. Throttled so progress
+    // events are observably slower than completion.
+    let mut opts = opts_for(&a.url("/f.bin"), &out, 4);
+    opts.speed_limit_bps = Some(256 * 1024);
+    let outcome = run_until_then_cancel(opts, 64 * 1024).await.unwrap();
+    assert!(matches!(outcome, Outcome::Stopped { .. }), "{outcome:?}");
+    assert!(a.served() > 0);
+
+    // Plain resume from B (no relink flag): validator differs → fresh start.
+    let mut opts = opts_for(&b.url("/f.bin"), &out, 4);
+    opts.try_resume = true;
+    let (tx, mut rx) = quiet_events();
+    let outcome = run_download(&opts, tx, CancelToken::new()).await.unwrap();
+    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+    assert!(!saw_resumed(&mut rx), "validator mismatch must restart, not resume");
+    assert_eq!(std::fs::read(&out).unwrap(), data, "still byte-exact");
+
+    // Back to the interrupted-from-A state, then relink to B with the flag.
+    let _ = std::fs::remove_file(&out);
+    let _ = std::fs::remove_file(blitzdl_core::meta::TaskMeta::sidecar_for(&out));
+    let mut opts = opts_for(&a.url("/f.bin"), &out, 4);
+    opts.speed_limit_bps = Some(256 * 1024);
+    let _ = run_until_then_cancel(opts, 64 * 1024).await.unwrap();
+    let served_on_b_before = b.served();
+    let served_on_a_before = a.served();
+
+    let mut opts = opts_for(&b.url("/f.bin"), &out, 4);
+    opts.try_resume = true;
+    opts.allow_validator_change = true; // the explicit relink consent
+    let (tx, mut rx) = quiet_events();
+    let outcome = run_download(&opts, tx, CancelToken::new()).await.unwrap();
+    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+    assert!(saw_resumed(&mut rx), "relink must adopt saved progress");
+    assert_eq!(std::fs::read(&out).unwrap(), data, "content stays intact");
+
+    // The remainder came from B, and A was never contacted again. The
+    // sidecar now points at the new URL (the next resume uses it directly).
+    assert!(b.served() > served_on_b_before);
+    assert_eq!(a.served(), served_on_a_before);
+    let _ = std::fs::remove_file(&out);
+}
+
+// ------------------------------------------------------------------- mtime --
+
+#[tokio::test]
+async fn preserves_server_mtime_when_opted_in() {
+    let data = pattern_data(64 * 1024);
+    let server = TestServer::new(data.clone(), true);
+    let out = temp_file("mtime-on.bin");
+
+    let mut opts = opts_for(&server.url("/m.bin"), &out, 2);
+    opts.preserve_mtime = Some(true);
+    let (tx, _rx) = quiet_events();
+    let outcome = run_download(&opts, tx, CancelToken::new()).await.unwrap();
+    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+
+    let expected = httpdate::parse_http_date(LAST_MODIFIED).unwrap();
+    let got = std::fs::metadata(&out).unwrap().modified().unwrap();
+    assert_eq!(got, expected, "mtime must equal the server's Last-Modified");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[tokio::test]
+async fn keeps_local_mtime_by_default() {
+    let data = pattern_data(64 * 1024);
+    let server = TestServer::new(data.clone(), true);
+    let out = temp_file("mtime-off.bin");
+
+    // No explicit choice (None) → engine default off: mtime untouched.
+    let opts = opts_for(&server.url("/m.bin"), &out, 2);
+    let (tx, _rx) = quiet_events();
+    let outcome = run_download(&opts, tx, CancelToken::new()).await.unwrap();
+    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+
+    let server_date = httpdate::parse_http_date(LAST_MODIFIED).unwrap();
+    let got = std::fs::metadata(&out).unwrap().modified().unwrap();
+    assert!(got > server_date, "default must keep the local (newer) mtime");
+    let _ = std::fs::remove_file(&out);
+}
+
+// ------------------------------------------------------------ cf-mitigated --
+
+/// A server that answers `403 + cf-mitigated: challenge` for range starts
+/// beyond byte 0 (the `bytes=0-0` probe and chunk #0 pass through), models
+/// a CDN putting everything but the first probe behind a human check.
+struct CfServer {
+    base: String,
+    _handle: std::thread::JoinHandle<()>,
+}
+
+impl CfServer {
+    fn new(data: Vec<u8>, challenge_all: bool) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let data = Arc::new(Mutex::new(data));
+        let handle = std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let data = data.clone();
+                std::thread::spawn(move || serve_cf(conn, &data, challenge_all));
+            }
+        });
+        Self { base: format!("http://{addr}"), _handle: handle }
+    }
+}
+
+fn serve_cf(mut stream: TcpStream, data: &Mutex<Vec<u8>>, challenge_all: bool) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut range: Option<(u64, u64)> = None;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        if line.trim_end().is_empty() {
+            break;
+        }
+        let lower = line.to_ascii_lowercase();
+        if let Some(v) = lower.strip_prefix("range: bytes=") {
+            let v = v.trim();
+            if let Some((a, _)) = v.split_once('-') {
+                range = Some((a.trim().parse().unwrap_or(0), u64::MAX));
+            }
+        }
+    }
+    let challenged = challenge_all || matches!(range, Some((start, _)) if start > 0);
+    let data = data.lock().unwrap().clone();
+    if challenged {
+        let _ = stream.write_all(
+            b"HTTP/1.1 403 Forbidden\r\nCF-Mitigated: challenge\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        return;
+    }
+    let (start, body) = match range {
+        Some((a, _)) if a < data.len() as u64 => {
+            let body = &data[a as usize..];
+            (a, body.to_vec())
+        }
+        _ => (0, data.clone()),
+    };
+    let head = format!(
+        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nETag: \"cf\"\r\nConnection: close\r\n\r\n",
+        body.len(),
+        start,
+        start + body.len() as u64 - 1,
+        data.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(&body);
+    let _ = stream.flush();
+}
+
+/// A `cf-mitigated: challenge` on the probe is a permanent failure: the
+/// task fails immediately and the retry budget is never touched.
+#[tokio::test]
+async fn cf_challenge_on_probe_fails_without_retries() {
+    let data = pattern_data(64 * 1024);
+    let server = CfServer::new(data, true);
+    let out = temp_file("cf-probe.bin");
+    let opts = opts_for(&server.base, &out, 4);
+
+    let (tx, _rx) = quiet_events();
+    let err = run_download(&opts, tx, CancelToken::new())
+        .await
+        .err()
+        .expect("challenge must fail the task");
+    assert!(matches!(err, blitzdl_core::Error::BlockedByChallenge), "{err}");
+    assert!(err.to_string().contains("人机验证"), "actionable message");
+    assert!(!out.exists() || std::fs::read(&out).unwrap().len() <= 64);
+    let _ = std::fs::remove_file(&out);
+}
+
+/// A challenge that appears only AFTER the probe (worker range requests)
+/// must also fail the task without burning a single retry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cf_challenge_mid_task_is_permanent_and_absorbs_no_retries() {
+    let data = pattern_data(256 * 1024);
+    let server = CfServer::new(data.clone(), false); // probe passes, workers don't
+    let out = temp_file("cf-mid.bin");
+    let opts = opts_for(&server.base, &out, 4);
+
+    let (tx, mut rx) = quiet_events();
+    let err = run_download(&opts, tx, CancelToken::new())
+        .await
+        .err()
+        .expect("challenge must fail the task");
+    assert!(matches!(err, blitzdl_core::Error::BlockedByChallenge), "{err}");
+    let stats = drain_last_stats(&mut rx);
+    assert_eq!(stats.retries, 0, "challenge must not burn retries");
+    let _ = std::fs::remove_file(&out);
 }

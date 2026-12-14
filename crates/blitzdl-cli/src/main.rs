@@ -96,6 +96,16 @@ struct Cli {
     /// still applies; direct links and m3u8 are unaffected)
     #[arg(long)]
     no_ytdlp: bool,
+
+    /// Preserve the server's `Last-Modified` as the local file mtime on success
+    #[arg(long)]
+    keep_mtime: bool,
+
+    /// Relink ("换源续传"): with --resume META, switch the paused task to a
+    /// NEW URL of the same file — same size + Range support required, saved
+    /// progress is kept. Detects (never bypasses) `cf-mitigated` walls.
+    #[arg(long, value_name = "URL")]
+    relink_url: Option<String>,
 }
 
 enum Target {
@@ -124,6 +134,11 @@ async fn run(cli: Cli) -> Result<u8> {
     let task_count = cli.urls.len() + cli.resume.len() + usize::from(cli.batch.is_some());
     if cli.checksum.is_some() && task_count > 1 {
         bail!("--checksum only makes sense for a single task");
+    }
+    if cli.relink_url.is_some() {
+        if cli.resume.len() != 1 || !cli.urls.is_empty() {
+            bail!("--relink-url requires exactly one --resume META and no positional URL");
+        }
     }
     let checksum = match &cli.checksum {
         Some(spec) => Some(
@@ -179,9 +194,21 @@ async fn run(cli: Cli) -> Result<u8> {
     for target in &targets {
         match target {
             Target::Meta(meta) => {
-                let id = manager.add_task_from_meta(meta).map_err(|e| {
-                    anyhow::anyhow!("cannot resume from {}: {e}", meta.display())
-                })?;
+                let relink = cli.relink_url.clone();
+                let keep_mtime = cli.keep_mtime;
+                let id = manager
+                    .add_task_from_meta_with(meta, |o| {
+                        if let Some(new) = &relink {
+                            o.url = new.clone();
+                            o.allow_validator_change = true;
+                        }
+                        if keep_mtime {
+                            o.preserve_mtime = Some(true);
+                        }
+                    })
+                    .map_err(|e| {
+                        anyhow::anyhow!("cannot resume from {}: {e}", meta.display())
+                    })?;
                 ids.push(id);
             }
             Target::Url(url) => {
@@ -207,6 +234,9 @@ async fn run(cli: Cli) -> Result<u8> {
                 opts.allow_ytdlp = !cli.no_ytdlp;
                 opts.checksum = checksum.clone();
                 opts.request_timeout = std::time::Duration::from_secs(cli.timeout.max(5));
+                if cli.keep_mtime {
+                    opts.preserve_mtime = Some(true);
+                }
                 if let Some(ua) = &cli.user_agent {
                     opts.user_agent = ua.clone();
                 }

@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -147,6 +147,10 @@ struct ManagerInner {
     next_id: AtomicU64,
     global: Throttle,
     default_throttle: Mutex<Option<Throttle>>,
+    /// Global default for "preserve the server's Last-Modified as the local
+    /// file mtime". A per-task explicit choice wins; `None` in a task's
+    /// options resolves to this at add/resume time.
+    default_preserve_mtime: AtomicBool,
 }
 
 /// Clonable manager handle.
@@ -171,6 +175,7 @@ impl DownloadManager {
                 next_id: AtomicU64::new(1),
                 global: Throttle::unlimited(),
                 default_throttle: Mutex::new(None),
+                default_preserve_mtime: AtomicBool::new(false),
             }),
         }
     }
@@ -183,6 +188,25 @@ impl DownloadManager {
     /// every affected running task (they share the bucket).
     pub fn set_global_speed_limit(&self, bytes_per_sec: Option<u64>) {
         self.inner.global.set_rate(bytes_per_sec.unwrap_or(0));
+    }
+
+    /// Global default for the per-task "preserve server mtime" option. A
+    /// per-task explicit choice (UI checkbox / CLI flag) always wins.
+    pub fn set_default_preserve_mtime(&self, on: bool) {
+        self.inner
+            .default_preserve_mtime
+            .store(on, Ordering::SeqCst);
+    }
+
+    pub fn default_preserve_mtime(&self) -> bool {
+        self.inner.default_preserve_mtime.load(Ordering::SeqCst)
+    }
+
+    /// Resolve a task's tri-state mtime choice against the global default.
+    fn resolve_preserve_mtime(opts: &mut DownloadOptions, global: bool) {
+        if opts.preserve_mtime.is_none() {
+            opts.preserve_mtime = Some(global);
+        }
     }
 
     pub fn global_speed_limit(&self) -> u64 {
@@ -217,6 +241,7 @@ impl DownloadManager {
         let mut opts = opts;
         // Ignore any caller-provided shared throttle: the manager owns routing.
         opts.shared_throttle = None;
+        Self::resolve_preserve_mtime(&mut opts, self.default_preserve_mtime());
         if opts.speed_limit_bps.is_none() {
             if let Some(def) = self.inner.default_throttle.lock().unwrap().clone() {
                 opts.shared_throttle = Some(def);
@@ -276,6 +301,17 @@ impl DownloadManager {
     /// Import a task from a saved `.blitzdl.json` sidecar and resume it.
     /// This is the cross-session resume path for the desktop UI.
     pub fn add_task_from_meta(&self, meta_path: &std::path::Path) -> Result<u64, String> {
+        self.add_task_from_meta_with(meta_path, |_| {})
+    }
+
+    /// Like [`Self::add_task_from_meta`], but lets the caller tweak the
+    /// options built from the sidecar (the CLI's relink path uses this to
+    /// set `allow_validator_change`).
+    pub fn add_task_from_meta_with(
+        &self,
+        meta_path: &std::path::Path,
+        tweak: impl FnOnce(&mut DownloadOptions),
+    ) -> Result<u64, String> {
         let raw = std::fs::read_to_string(meta_path)
             .map_err(|e| format!("cannot read meta: {e}"))?;
         let meta = TaskMeta::parse_and_validate(&raw).map_err(|e| e.to_string())?;
@@ -283,6 +319,7 @@ impl DownloadManager {
         let mut opts = DownloadOptions::new(meta.url.clone(), output)
             .map_err(|e| e.to_string())?;
         opts.try_resume = true;
+        tweak(&mut opts);
         Ok(self.add_task(opts))
     }
 
@@ -417,6 +454,7 @@ impl DownloadManager {
             // Terminal (paused/failed): relaunch with the same options.
             let mut opts = slot.opts.clone();
             opts.try_resume = true;
+            Self::resolve_preserve_mtime(&mut opts, self.default_preserve_mtime());
             // Re-route the throttle: the user may have changed the global
             // limit while this task was paused; a stale bucket would keep
             // the old (possibly unlimited / wrong) rate forever.
@@ -440,6 +478,63 @@ impl DownloadManager {
         } else {
             false
         }
+    }
+
+    /// Switch a paused/failed task to a NEW URL serving the same file
+    /// ("换源续传"). The caller must have probed the new URL first: adoption
+    /// of saved progress requires the SAME total size and Range support on
+    /// the new source — anything else is rejected here so existing progress
+    /// is never silently discarded or mixed with different content.
+    ///
+    /// Semantics: saved bytes are reused as-is (mirror-of-same-file
+    /// assumption). Pair the task with a checksum when possible; the engine
+    /// waives the `If-Range` validator equality only for this explicit
+    /// switch (`allow_validator_change`), and the next sidecar save records
+    /// the new URL + validator.
+    pub fn relink_task(
+        &self,
+        id: u64,
+        new_url: impl Into<String>,
+        probe: crate::engine::UrlProbe,
+    ) -> std::result::Result<(), String> {
+        let new_url = new_url.into();
+        {
+            let mut tasks = self.inner.tasks.lock().unwrap();
+            let Some(slot) = tasks.get_mut(&id) else {
+                return Err("任务不存在".into());
+            };
+            if !slot.handle.is_finished() {
+                return Err("任务仍在进行中，请先暂停再换源".into());
+            }
+            if !matches!(slot.info.status, TaskStatus::Paused | TaskStatus::Failed) {
+                return Err("仅暂停或失败的任务支持换源续传".into());
+            }
+            let Some(total) = probe.total else {
+                return Err("新源未报告文件大小（流式响应），无法换源".into());
+            };
+            if slot.info.total == 0 || slot.info.total == UNKNOWN_SIZE {
+                return Err("原任务大小未知，无法比对，拒绝换源".into());
+            }
+            if total != slot.info.total {
+                return Err(format!(
+                    "新源大小与原任务不一致（新 {total} / 原 {}），已拒绝以保护现有进度",
+                    slot.info.total
+                ));
+            }
+            if !probe.supports_range {
+                return Err("新源不支持断点续传（Range），已拒绝；换源将丢弃现有进度".into());
+            }
+            slot.opts.url = new_url;
+            slot.opts.allow_validator_change = true;
+            // The card must show the new source immediately, not only after
+            // the engine's next Resolved event lands.
+            slot.info.url = slot.opts.url.clone();
+            slot.info.updated_at = now_ms();
+        }
+        if !self.resume_task(id) {
+            return Err("换源后重启任务失败".into());
+        }
+        Ok(())
     }
 
     /// Re-download a completed task from scratch ("重新下载"). Unlike
@@ -1000,6 +1095,101 @@ mod tests {
 
         assert!(!m.redownload_task(12), "paused tasks use resume, not redownload");
         assert_eq!(m.task_info(12).unwrap().status, TaskStatus::Paused);
+    }
+
+    /// 换源续传: the manager refuses a size mismatch / Range-less source and
+    /// re-points the stored options at the new URL on success.
+    #[tokio::test]
+    async fn relink_task_validates_and_switches() {
+        let m = DownloadManager::new();
+        let info = sample_info(21); // Downloading → restore_task pauses it
+        let mut opts = DownloadOptions::default();
+        opts.url = info.url.clone();
+        opts.output = "C:\\tmp\\21.zip".into();
+        m.restore_task(info, opts);
+        // restore_task's placeholder handle needs one runtime poll to read
+        // as "finished" — in the desktop app commands arrive much later.
+        tokio::task::yield_now().await;
+
+        let probe = |total, range| crate::engine::UrlProbe {
+            total,
+            supports_range: range,
+            validator: None,
+        };
+
+        let err = m
+            .relink_task(21, "https://mirror.example/21.zip", probe(Some(2048), true))
+            .unwrap_err();
+        assert!(err.contains("不一致"), "{err}");
+
+        let err = m
+            .relink_task(21, "https://mirror.example/21.zip", probe(Some(1024), false))
+            .unwrap_err();
+        assert!(err.contains("Range"), "{err}");
+
+        m.relink_task(21, "https://mirror.example/21.zip", probe(Some(1024), true))
+            .unwrap();
+        let after = m.task_info(21).unwrap();
+        assert_eq!(after.status, TaskStatus::Resolving, "task restarted");
+        assert_eq!(after.url, "https://mirror.example/21.zip");
+        let opts = m.task_opts(21).unwrap();
+        assert_eq!(opts.url, "https://mirror.example/21.zip");
+        assert!(opts.allow_validator_change, "relink must waive If-Range");
+    }
+
+    #[tokio::test]
+    async fn relink_refuses_completed_tasks() {
+        let m = DownloadManager::new();
+        let mut info = sample_info(22);
+        info.status = TaskStatus::Completed;
+        let mut opts = DownloadOptions::default();
+        opts.url = info.url.clone();
+        opts.output = "C:\\tmp\\22.zip".into();
+        m.restore_task(info, opts);
+        tokio::task::yield_now().await;
+
+        let probe = crate::engine::UrlProbe { total: Some(1024), supports_range: true, validator: None };
+        let err = m
+            .relink_task(22, "https://mirror.example/22.zip", probe)
+            .unwrap_err();
+        assert!(err.contains("仅暂停或失败"), "{err}");
+    }
+
+    /// `preserve_mtime: None` resolves to the manager's global default at
+    /// relaunch; an explicit per-task choice is never overridden.
+    #[tokio::test]
+    async fn default_preserve_mtime_resolves_unset_tasks() {
+        let m = DownloadManager::new();
+        assert!(!m.default_preserve_mtime());
+        m.set_default_preserve_mtime(true);
+
+        let info = sample_info(23);
+        let mut opts = DownloadOptions::default();
+        opts.url = info.url.clone();
+        opts.output = "C:\\tmp\\23.zip".into();
+        opts.preserve_mtime = Some(false); // explicit per-task choice wins
+        m.restore_task(info, opts);
+        tokio::task::yield_now().await;
+        m.resume_task(23);
+        assert_eq!(
+            m.task_opts(23).unwrap().preserve_mtime,
+            Some(false),
+            "explicit choice must win over the global default"
+        );
+
+        let info = sample_info(24);
+        let mut opts = DownloadOptions::default();
+        opts.url = info.url.clone();
+        opts.output = "C:\\tmp\\24.zip".into();
+        opts.preserve_mtime = None;
+        m.restore_task(info, opts);
+        tokio::task::yield_now().await;
+        m.resume_task(24);
+        assert_eq!(
+            m.task_opts(24).unwrap().preserve_mtime,
+            Some(true),
+            "None follows the global default"
+        );
     }
 
     /// The diagnostics carried by `EngineEvent::Progress` must land in the
