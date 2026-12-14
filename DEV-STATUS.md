@@ -1,6 +1,6 @@
 # BlitzDL 开发状态交接（DEV-STATUS）
 
-> 最后更新：2026-12-14 · 当前版本 **v0.3.15**（latest，16 资产，真机 OTA 已闭环）· main/gh-pages 与远端同步 · **一期全部收口（P0 + 两个 P2）已随 v0.3.15 发布**，二期未开工
+> 最后更新：2026-12-14 · 当前版本 **v0.3.15**（latest，16 资产，真机 OTA 已闭环）· main/gh-pages 与远端同步 · **一期全部收口（P0 + 两个 P2）已随 v0.3.15 发布**，二期已出开工方案（仅规划、未开工，顺序与 4 项决策待用户拍板）
 > 用途：新对话 / 新协作者快速接入。**改完重要节点请更新本文件**（顶部日期 + 版本 + 状态表）。
 
 ## 一分钟速览
@@ -15,7 +15,7 @@
 | 测试水位 | **Rust 86 例 + 前端 120 例全绿**；CI 4 个 job（Test×3 平台 + Frontend） |
 | CI 状态 | 最新 main 与 Release run（`030d355`）全部 success；失败时自动把失败用例名打成 `::error::` 注解并上传 `cargo-test.log`（7 天） |
 | 已装体验证 | 本机 `F:\AI\BlitzDL` 已升至 **0.3.15**（真机 OTA 0.3.14→0.3.15 闭环：更新条→下载→NSIS 静默安装→自动拉起；UI 已见新增「保留服务器时间」控件；换源续传右键菜单待实际使用复验） |
-| 本期进度 | **一期全部完成并发布**（P0：失败可观测性/重复 URL 检测/重新下载置灰修复/救援计数与竞态修复；P2：换源续传 relink、保留 mtime + cf-mitigated）；二期未开工（扩展桥/直播录制/增量更新，见后续计划） |
+| 本期进度 | **一期全部完成并发布**（P0：失败可观测性/重复 URL 检测/重新下载置灰修复/救援计数与竞态修复；P2：换源续传 relink、保留 mtime + cf-mitigated）；二期**已出开工方案、未开工**（扩展桥/直播录制/增量更新，见后续计划「二期开工方案」） |
 | 中期待办 | Edge 商店上架、Windows Authenticode 证书（均为用户决策项） |
 
 ## v0.3.15 发版内容（2026-12-14，v0.3.14..030d355，17 笔）
@@ -40,7 +40,7 @@
 
 ## 待决策与已知风险（接管先看）
 
-- **下一版范围**：一期已清空，二期未排期——扩展桥（P0）、直播录制（P1）、增量更新（P1），见「后续计划」。
+- **下一版范围**：一期已清空。二期已有详细方案（「后续计划 → 二期开工方案」），**顺序与 4 项决策待用户确认**；建议 B1 实验 → 扩展桥 → 托管二进制抽层 → 直播录制 → 增量更新。
 - **macOS CI 历史失败**：v0.3.14 窗口期连续 3 次仅 macOS 挂，匿名拿不到 job 日志，无法指认具体用例；
   `f571bec` 修好计数缺陷后已连续绿（v0.3.15 全流程也未复现），倾向已解决（推断，非实证）。
   自 `09ee536` 起失败会自动注解用例名并上传日志，下次复发即可定位。
@@ -318,6 +318,97 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
 | 校验算法扩展 | "给定 hash 反查算法"的体验点 | — | 行为通用 |
 
 > 判断口径：**"能不能抄"取决于上游许可，不取决于"改动多少"**。GPL 项目一律只提炼规格；MIT/Apache 项目才允许参考代码，且必须保留声明。拿不准时先问用户。
+
+### 二期开工方案（2026-12-14 规划，未开工，顺序待用户拍板）
+
+> 本方案只做规划，未改任何代码。所有"代码位置"均已核对当前 main（`88eb0dd`）。
+
+#### 0. 现状核对（规划依据）
+
+| 事实 | 位置 | 对二期的影响 |
+| --- | --- | --- |
+| 每任务 UA / 请求头链路**已通** | `AddTaskArgs{user_agent, headers}`（lib.rs）→ `DownloadOptions{headers, user_agent}`（engine.rs:303-305）→ `store.rs` 快照持久化与重建 → `AddTaskPanel.vue` 已有双输入框 | **扩展桥无需改 core**，只需把页面请求头塞进现有参数 |
+| 扩展现状极简 | `manifest.json` 仅 `downloads`+`storage` 权限，无 host_permissions / content script / webRequest；`background.js` 只有 `downloads.onCreated` → 深链 | 捕获层与传输层都要新建 |
+| 深链已成型可降级 | `parse_deep_link_url` / `emit_deep_link` / `take_deep_link` + 单实例回调 | WS 不通时保留深链路径，用户无感 |
+| HLS 显式拒绝直播 | `hls.rs:199` 解析 ENDLIST，`hls.rs:300` 返回 "live stream detected … only VOD is supported" | 直播需外部引擎或扩展滚动词法解析 |
+| 托管二进制模式可抽层 | `ytdlp.rs` 的 `binary_dir()` / `binary_name()` / `ensure_binary()` / `download_managed()`（PATH 优先 → 官方源下载到 `%LOCALAPPDATA%\blitzdl\bin`） | 直播引擎与 hdiffpatch 均可复用 |
+| 更新链路 | `tauri-plugin-updater` + 双 endpoint（ghfast 镜像优先）+ 三平台 `.sig`；`latest.json` 由 `.github/scripts/gen-latest-json.py` 生成 | 增量更新需在此之上加"补丁"轨，不得绕过签名 |
+| 发布流水线 | `release.yml`：`cli`(5 平台) / `extension` / `desktop`(3 平台) / `release`(`needs` 三者)；Flatten 白名单含 `*.sig` | 新增 `.hdiff` 需同步改白名单（踩坑 #2 同类） |
+
+#### A. 扩展桥（P0，3~5 天）
+
+**目标**：用户在网页里点下载/看到媒体地址 → 桌面端收到「待接管」候选（带页面请求头）→ 一键接管并继承登录态。
+**验收**：① 需登录的直链站点可续传成功（Cookie/Referer 生效）；② 未授权 token 的本地连接一律 401；③ 扩展关闭嗅探时零权限、零连接、零日志；④ 断线后 30s 内自动重连；⑤ WS 不可用时深链仍能预填任务。
+
+**技术方案（四段）**
+
+1. **捕获层（扩展，1~1.5 天）**
+   - `permissions` 增 `webRequest`（MV3 只读观测），`optional_host_permissions: ["*://*/*"]`——**默认不申请**，用户在 popup 打开「媒体嗅探」时 `chrome.permissions.request`，关闭即 `permissions.remove`（降低商店审核与用户观感风险）。
+   - `chrome.webRequest.onBeforeSendHeaders` 观测请求，按 URL 特征（`.mp4/.m3u8/.flv/.mkv/.zip/.pdf/…`，规则表可配）与 `Content-Type` 识别候选；只保留白名单头（`Referer/User-Agent/Cookie/Authorization/Origin`），写入 **SW 内存环形缓冲（≤50 条，不落 storage、不写日志）**。
+   - 页面浮层用 ISOLATED content script（`chrome.runtime.sendMessage` 回 SW）；MAIN world 探针**只在检测到 `blob:` / MSE 播放**时使用，用于提示「该站为分片流，建议走直播/HLS 捕获」而非抓 blob 内容（MSE 无法直取，避免误导）。
+2. **传输层（1 天）**
+   - 端口：`[47615..47624]` 顺序探测，首个成功写入 `storage.local`，后续优先复用。
+   - 配对：桌面端设置页展示 6 位配对码；用户粘一次到扩展 → 存 `storage.local`；桌面端持久化到 `settings.json`（token + 允许的扩展 ID `dpmihmfoalenmdodnpkapinocedodcpl`）。
+   - 重连：指数退避 1s→30s；`chrome.alarms` 保活（MV3 SW 30s 空闲回收）；握手失败不重试轰炸（上限 5 次后提示用户重新配对）。
+3. **桌面接收层（0.5~1 天）**
+   - 新增回环 WS 服务（tokio 原生，**只 bind `127.0.0.1`**）；校验 `Origin == chrome-extension://dpmihmfoalenmdodnpkapinocedodcpl` **且** token 匹配，否则 401 并断开；不设 CORS 通配。
+   - `ext-offer` 事件 → 前端「待接管」面板（复用重复 URL 检测的确认条样式）；用户点接管后走现有 `add_task`（`user_agent`/`headers` 原样透传），**不自动开始下载**。
+4. **UI 与降级（1 天）**
+   - 顶部连接状态点 + 待接管计数；候选列表（文件名/大小/类型/来源站点）支持多选批量接管；设置页：配对码、端口、权限指引；popup 内「用深链发送」按钮作降级。
+
+**测试与回归**：前端 vitest（候选列表、去重、批量、配对码错误提示）；Rust（token 校验、Origin 校验、端口占用回退、超大 payload 拒绝）；扩展手测清单（Chrome + Edge 各一轮：普通直链 / 需登录站点 / 断线重连 / 关闭嗅探后不再拦）。
+
+**风险与回退**：权限扩张 → 按需申请 + 默认关；Cookie 敏感 → 见决策 Q2；WS 被安全软件拦截 → 深链降级；**独立发 v0.4.0**，出问题可一键关闭「扩展桥」开关回退纯深链。
+
+#### B. 增量更新（P1，2.5~3.5 天，含前置实验）
+
+**关键约束（先认清再动手）**
+- hdiff 补丁**必须有基准文件**：客户端当前不缓存安装包 → 需新增「更新包缓存」；因此**首次上线后第一版仍走全量**，第二版起补丁才生效。
+- `tauri-plugin-updater` 的 `download_and_install` 不暴露"先打补丁再安装"钩子 → 需自研更新流程（`check()` 取 manifest → 自下载 → 打补丁 → 校验 → 交给安装），**签名校验锚点必须保留**。
+
+**B1 前置实验（0.5 天，先定生死）**：离线用 v0.3.14 / v0.3.15 两个 Windows 安装包跑 `hdiffz -s-64`，量出补丁/全量比例。
+- 判据：补丁 ≤ 全量 15% 才继续（目标 0.7~1.2MB 级）；> 25% 则**结论为"不做"**，直接销项，把时间还给 C。
+- 该实验只产出数字与结论，不改代码。
+
+**B2 落地（2~2.5 天，仅在 B1 通过后）**
+- 发布侧：`release.yml` 增加 step —— 取上一版 tag 的同名 installer 作基准生成 `<target>.hdiff`，并用同一 minisign 私钥签出 `.hdiff.sig`；Flatten 白名单加 `*.hdiff` `*.hdiff.sig`；`gen-latest-json.py` 增 `patch: {url, sig, size, base_version}` 字段。
+- 客户端：验 `latest.json`（现有签名）→ 下载 `.hdiff` → 校验 `.hdiff.sig` → 用缓存基准应用 → **对产物做全量包 minisign 校验（关键：补丁产物必须用全量签名背书，否则补丁可伪造）** → 安装；任一环节失败（含基准缺失/哈希不符）**静默回退全量**并记日志。
+- 缓存策略：`%LOCALAPPDATA%\top.sogrey.blitzdl\updates\<version>\*.exe`，只留最近 2 版，超限清理。
+- 工具引入：hdiffpatch（MIT）以**托管二进制 + 进程调用**优先（复用 S0 的 ManagedBinary），不静态链接 C++ 源码；README/NOTICE 与设置页「第三方组件」署名。
+
+**验收**：连续两版实测——补丁路径耗时/流量显著低于全量（记录对比）；人为破坏补丁 → 自动回退全量并成功；基准缺失 → 直接全量。
+
+#### C. 直播流录制（P1，5~7 天，含 S0 前置）
+
+**S0 托管二进制抽层（1 天，C/B2 共用前置，不单独发版）**：把 `ytdlp.rs` 的 `binary_dir` / 名称映射 / PATH 优先 / `download_managed` 抽到 `crates/blitzdl-core/src/managed.rs`，`ytdlp` 改为调用方；现有 yt-dlp 用例迁移后必须全绿（这是纯重构，行为零变化）。
+
+**C1 引擎接入（2 天）**：托管 N_m3u8DL-RE（MIT，Windows/Linux/macOS 单文件），命令形如
+`N_m3u8DL-RE <m3u8> --save-dir <dir> --save-name <name> --live-real-time-merge --live-wait-time 5 --live-record-limit 01:00:00 --tmp-dir <tmp> --header "Cookie: …"`；
+进度用 stdout 正则解析（**具体字段需实测确认**，不预设格式）；取消走 `taskkill /T /F`（Windows）/ 进程组 kill，确保 ffmpeg 子进程一起收。
+**C2 前置依赖（0.5 天）**：合并需 ffmpeg → 检测顺序 PATH → 设置项自定义路径 → 未装时提示并可选「仅录分片不合并」。
+**C3 桌面 UI（1 天）**：直播间任务卡显示「已录时长 / 分片数 / 已写入大小」，录制上限可配（默认 1h），完成后转为普通完成态（可播放/定位）。
+**C4 测试与回归（1 天）**：本地 mock 直播源（无 ENDLIST 滚动 m3u8，每 2s 追一片、10 分钟切窗）验证：持续追片、到达 limit 自动停、取消能彻底清理 tmp、产物可播；**VOD 路径零回归**（现有 HLS 用例全绿）。
+
+**风险与边界**：加密流仅支持 AES-128，**DRM（Widevine/FairPlay）明确不支持并给出可读错误**；站点鉴权靠透传 Cookie；长时任务磁盘增长需预估提示；N_m3u8DL-RE 体积与许可必须写入 README 与设置页。
+
+#### D. 推荐排期（建议，最终由用户定）
+
+| 顺序 | 阶段 | 内容 | 估算 | 发版切分 |
+| --- | --- | --- | --- | --- |
+| 1 | B1 | 补丁体积实验（先定增量更新生死） | 0.5 天 | 不发版 |
+| 2 | A | 扩展桥（用户感知最强） | 3~5 天 | **v0.4.0 单独发** |
+| 3 | S0 | 托管二进制抽层（纯重构） | 1 天 | 不单独发 |
+| 4 | C | 直播流录制 | 4~6 天 | v0.5.0 |
+| 5 | B2 | 增量更新落地（依赖"已有旧包缓存"，放最后最有效） | 2~2.5 天 | 随 v0.5.x 或 v0.6.0 |
+
+**排序理由**：B1 最便宜但决定一整项的存废，先做；A 决定产品观感，紧随；S0 是 C/B2 的公共前置，做在 C 之前；B2 只有在"客户端已缓存旧包"之后才产生价值，天然该最后做。
+
+#### E. 待用户确认的四个决策
+
+1. **二期顺序**：按 D 的建议（B1 → A → S0 → C → B2），还是先 A、把 C 提到 B2 之前/之后的其他组合？
+2. **Cookie 落盘策略**（安全关键）：`tasks.json` 现为明文存 headers。选项 ① 含 `Cookie` 的头在快照中以 `[redacted]` 存，重启续传时提示重新接管（最安全，但断了"重启即续传"体验）；② 用 DPAPI（Windows）/钥匙串加密 headers 落盘（体验好，多平台各写一套）；③ 维持明文但在设置页明示（不推荐）。
+3. **扩展权限姿态**：按需申请全站权限（推荐，默认关）还是限定域名白名单（更保守但用户要手工加站）？
+4. **直播引擎引入**：确认"托管 N_m3u8DL-RE 二进制"路线与随之的体积/许可署名方案。
 
 > 已完成（2026-12-14）：**一期 P2 收口：换源续传 relink + 保留服务器 mtime + cf-mitigated 识别**
 > （ad15523 core/cli + 38743eb desktop，待随 v0.3.15 发版）。换源续传：暂停/失败任务切换到同一文件
