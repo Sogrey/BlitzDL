@@ -6,7 +6,7 @@
 
 Cross-platform CLI + Desktop (Tauri 2) · Parallel chunked download · Resume · Speed limit · Checksum · Proxy · HLS video (m3u8 → mp4)
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [Wiki](https://github.com/Sogrey/BlitzDL/wiki)
 
 ![Made with Rust](https://img.shields.io/badge/Rust-1.75%2B-orange) ![License: MIT](https://img.shields.io/badge/License-MIT-yellow) ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-green)
 
@@ -20,6 +20,8 @@ multithread download tools (IDM, TDM Fast…). Pure Rust core, no bundled
 runtime, no telemetry.
 
 > Developer handbook (build state / release SOP / pitfalls): see [DEV-STATUS.md](DEV-STATUS.md).
+>
+> User guide (install / quick start / features / HLS / browser extension / CLI / FAQ / architecture): see the [Wiki](https://github.com/Sogrey/BlitzDL/wiki).
 
 - **CLI** — scriptable single / batch downloads with progress bars
 - **Desktop** — Tauri 2 + Vue 3 task manager, pause/resume/retry with one click

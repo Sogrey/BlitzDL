@@ -6,7 +6,7 @@
 
 跨平台 CLI + 桌面端（Tauri 2）· 多线程分块下载 · 断点续传 · 限速 · 校验 · 代理 · HLS 视频下载（m3u8 → mp4）
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [Wiki](https://github.com/Sogrey/BlitzDL/wiki)
 
 ![Made with Rust](https://img.shields.io/badge/Rust-1.75%2B-orange) ![License: MIT](https://img.shields.io/badge/License-MIT-yellow) ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-green)
 
@@ -18,6 +18,8 @@ BlitzDL 是一个开源下载器，提供**多线程分块下载与断点续传*
 商业多线程下载工具的免费替代。纯 Rust 内核，无捆绑运行时，无遥测。
 
 > 开发者接入手册（开发状态 / 发版 SOP / 踩坑清单）：见 [DEV-STATUS.md](DEV-STATUS.md)。
+>
+> 使用文档（安装 / 快速上手 / 功能详解 / 视频与 HLS / 浏览器扩展 / CLI 手册 / 常见问题 / 架构）：见 [Wiki](https://github.com/Sogrey/BlitzDL/wiki)。
 
 - **CLI** — 可脚本化的单任务 / 批量下载，带进度条
 - **桌面端** — Tauri 2 + Vue 3 任务管理，一键暂停 / 继续 / 重试 / 删除
