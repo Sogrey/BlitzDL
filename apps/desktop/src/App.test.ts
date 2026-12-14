@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import App from "./App.vue";
+import AddTaskPanel from "./components/AddTaskPanel.vue";
 import TaskCard from "./components/TaskCard.vue";
 import { createTestI18n } from "./i18n/testing";
 import { DEFAULT_LOCALE, LOCALE_STORAGE_KEY } from "./i18n";
@@ -94,6 +95,68 @@ describe("App — i18n", () => {
     await w.vm.$nextTick();
     expect(optText()).toContain("No limit");
     expect(optText()).toContain("1 MB/s"); // speed units are locale-neutral
+  });
+});
+
+describe("App — new-download dialog queue", () => {
+  /** Grab the header "新建下载" button. */
+  function newDownloadButton(w: ReturnType<typeof mount>) {
+    const btn = w.findAll("button").find((b) => b.text().includes("新建下载"));
+    expect(btn, "新建下载 button must exist in the header").toBeTruthy();
+    return btn!;
+  }
+
+  /** Capture the deep-link listener so the test can fire it manually. */
+  async function mountWithDeepLinkCapture() {
+    type DeepLinkCb = (e: { payload: string }) => void;
+    let fire: DeepLinkCb | null = null;
+    listenMock.mockImplementation(
+      async (event: string, cb: DeepLinkCb) => {
+        if (event === "deep-link-add") fire = cb;
+        return () => undefined;
+      },
+    );
+    const w = await mountApp();
+    await vi.waitFor(() => expect(fire).toBeTruthy());
+    return { w, fireDeepLink: (payload: string) => fire!({ payload }) };
+  }
+
+  it("manual 新建下载 opens the panel even when the deep-link queue is empty", async () => {
+    const w = await mountApp();
+    // Regression: v-if required a non-empty deep-link queue, so the
+    // manual button was a silent no-op since v0.3.0.
+    expect(w.findComponent(AddTaskPanel).exists()).toBe(false);
+    await newDownloadButton(w).trigger("click");
+    await w.vm.$nextTick();
+
+    const panel = w.findComponent(AddTaskPanel);
+    expect(panel.exists()).toBe(true);
+    expect(panel.props("initialUrl")).toBe(""); // no pre-filled URL
+  });
+
+  it("closing the manual panel pops its slot; a queued deep link is served next", async () => {
+    const { w, fireDeepLink } = await mountWithDeepLinkCapture();
+    await newDownloadButton(w).trigger("click");
+    await w.vm.$nextTick();
+    expect(w.findComponent(AddTaskPanel).props("initialUrl")).toBe("");
+
+    // Deep link arrives while the manual dialog is open: it queues up
+    // behind the sentinel and must not hijack the current dialog.
+    fireDeepLink("https://example.com/v.mp4");
+    await w.vm.$nextTick();
+    expect(w.findComponent(AddTaskPanel).props("initialUrl")).toBe("");
+
+    // Close → the queued deep link is served immediately.
+    w.findComponent(AddTaskPanel).vm.$emit("close");
+    await w.vm.$nextTick();
+    const next = w.findComponent(AddTaskPanel);
+    expect(next.exists()).toBe(true);
+    expect(next.props("initialUrl")).toBe("https://example.com/v.mp4");
+
+    // Close again → queue drained, panel gone.
+    next.vm.$emit("close");
+    await w.vm.$nextTick();
+    expect(w.findComponent(AddTaskPanel).exists()).toBe(false);
   });
 });
 

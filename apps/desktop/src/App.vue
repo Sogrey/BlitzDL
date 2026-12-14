@@ -337,6 +337,16 @@ function openAddWith(url: string): void {
   showAdd.value = true;
 }
 
+/** Manual "new download": push an empty-string sentinel into the queue so
+ * the same dialog machinery serves it. Deep-link URLs are never empty
+ * (openAddWith guards `!url`), so the two entry points cannot collide.
+ * Regression: the panel used to render only when the queue was non-empty,
+ * which made this button a no-op since v0.3.0 (踩坑 #20). */
+function openAdd(): void {
+  addQueue.value.push("");
+  showAdd.value = true;
+}
+
 /** Scroll the task list to one card and flash it — used after the
  * duplicate-URL confirm bar sends the user to an existing task. */
 function locateTask(id: number): void {
@@ -474,7 +484,7 @@ onUnmounted(() => {
         <button class="btn ghost small" type="button" :title="t('app.resumablesTitle')" @click="scanForResumables">
           {{ t("app.resumables") }}
         </button>
-        <button class="btn primary" type="button" @click="showAdd = true">
+        <button class="btn primary" type="button" @click="openAdd()">
           {{ t("app.newDownload") }}
         </button>
       </div>
