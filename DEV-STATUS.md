@@ -1,6 +1,6 @@
 # BlitzDL 开发状态交接（DEV-STATUS）
 
-> 最后更新：2026-12-15 · 当前版本 **v0.3.16**（tag `e14c85e` 已推、gh-pages `35bb65d` 已同步；CI 结果未轮询，下次核对）· 使用文档已上线 [Wiki](https://github.com/Sogrey/BlitzDL/wiki)（9 页）· **本地待发**：空状态错显修复（踩坑 #21，未推送未发版）· 二期已出开工方案（仅规划、未开工）
+> 最后更新：2026-12-15 · 当前版本 **v0.3.16**（Release `run#22` success、16 资产、latest.json 0.3.16 三平台签名、真机已运行 0.3.16，均已核对）· 使用文档已上线 [Wiki](https://github.com/Sogrey/BlitzDL/wiki)（9 页）· **本地待发**：空状态错显修复（踩坑 #21，未推送未发版）· 二期已出开工方案（仅规划、未开工）
 > 用途：新对话 / 新协作者快速接入。**改完重要节点请更新本文件**（顶部日期 + 版本 + 状态表）。
 
 ## 一分钟速览
@@ -10,11 +10,11 @@
 | 项目 | BlitzDL：免费开源多线程下载器（对标 IDM/迅雷极简版），MIT |
 | 技术栈 | Rust（core/CLI）+ Tauri 2 + Vue3/TS/Vite + MV3 浏览器扩展 |
 | 仓库 | `F:\github\sogrey\blitzdl`，远端 `git@github.com:Sogrey/BlitzDL.git`（SSH 推送，gh CLI 不可用，CI 用 REST API 轮询） |
-| 当前版本 | **v0.3.16**（tag 已推；CI/资产/OTA 待核对，见顶部） |
-| 发版记录 | 2026-12-14 发 v0.3.16：升版 e14c85e → CRX3 重打（扩展 ID 校验一致）→ gh-pages 同步（35bb65d）→ tag 已推；**Release CI 未轮询**，待下次核对 |
+| 当前版本 | **v0.3.16**（tag 已推；Release `run#22` success、16 资产、latest.json 0.3.16 三平台签名、真机已运行 0.3.16——2026-12-15 已逐项核对） |
+| 发版记录 | 2026-12-14 发 v0.3.16：升版 e14c85e → CRX3 重打（扩展 ID 校验一致）→ gh-pages 同步（35bb65d）→ tag 已推 → Release `run#22` success → 16 资产、latest.json 0.3.16 三平台签名；2026-12-15 补核全部通过 |
 | 测试水位 | **Rust 86 例 + 前端 123 例全绿**（本地）；CI 4 个 job（Test×3 平台 + Frontend） |
-| CI 状态 | 最新 main 与 Release run（`030d355`）全部 success；失败时自动把失败用例名打成 `::error::` 注解并上传 `cargo-test.log`（7 天） |
-| 已装体验证 | 本机 `F:\AI\BlitzDL` 已升至 **0.3.15**（真机 OTA 0.3.14→0.3.15 闭环）；**0.3.15 真机发现手动「新建下载」无效**（存量回归，已修，随 v0.3.16 发版） |
+| CI 状态 | main `5257fcf`（`run#48`）4/4 job success；Release `e14c85e`（`run#22`）success；失败时自动把失败用例名打成 `::error::` 注解并上传 `cargo-test.log`（7 天） |
+| 已装体验证 | 本机 `F:\AI\BlitzDL` 已运行 **0.3.16**（exe FileVersion=0.3.16）；用户真机已复验「新建下载」按钮生效；0.3.15 窗口期发现的空状态错显（踩坑 #21）本地已修、待下版 |
 | 本期进度 | 一期全部完成并发布；**v0.3.16 待发版**：手动新建下载按钮无效修复（存量回归，踩坑 #20）；二期已出开工方案（见后续计划「二期开工方案」，未开工） |
 | 中期待办 | Edge 商店上架、Windows Authenticode 证书（均为用户决策项） |
 | 文档入口 | 使用文档：<https://github.com/Sogrey/BlitzDL/wiki>（9 页 + 侧边栏）；**内容源目录 `.temp/wiki/`，Wiki 克隆 `.temp/wiki-repo/`**（均本地未入库，改完 `git push` 到 wiki 仓库即可）；开发者手册：仓库根 `DEV-STATUS.md` |
@@ -53,7 +53,13 @@
 ## 待决策与已知风险（接管先看）
 
 - **下一版范围**：一期已清空。二期已有详细方案（「后续计划 → 二期开工方案」），**顺序与 4 项决策待用户确认**；建议 B1 实验 → 扩展桥 → 托管二进制抽层 → 直播录制 → 增量更新。
-- **v0.3.16 发版验证欠账**：**「新建下载」按钮已于 2026-12-14 由用户真机复验通过**；Release CI 结果、16 资产、latest.json 签名仍未核对（用户指示不轮询）；真机 OTA 待下次装包时顺带确认。
+- **v0.3.16 发版验证：已结清（2026-12-15 核对）**。Release `run#22`（`e14c85e`）success；16 资产齐全（含
+  `BlitzDL_0.3.16_x64-setup.exe` / `.dmg` / `.AppImage` / `.deb` / CLI 五包 / 扩展 zip / `latest.json` / `SHA256SUMS.txt`）；
+  latest.json `version=0.3.16`、`pub_date=2026-12-14T15:12:32Z`，darwin-aarch64 / linux-x86_64 / windows-x86_64
+  三平台均有签名（424/440/440 字符）；本机已运行 0.3.16，用户真机复验「新建下载」通过。
+- **main CI 的 `5097257`（`run#47`）显示 failure，但实际是 macOS job `cancelled`**（windows/ubuntu/frontend 均 success，
+  下一次 `5257fcf` 4/4 全绿）。ci.yml 无 concurrency 配置，属偶发取消；**以后看到 workflow failure 先查 job 结论**，
+  `cancelled` 不等于测试挂。匿名 API 取不到 job 日志（踩坑 #17），只能靠 job 级结论判断。
 - **macOS CI 历史失败**：v0.3.14 窗口期连续 3 次仅 macOS 挂，匿名拿不到 job 日志，无法指认具体用例；
   `f571bec` 修好计数缺陷后已连续绿（v0.3.15 全流程也未复现），倾向已解决（推断，非实证）。
   自 `09ee536` 起失败会自动注解用例名并上传日志，下次复发即可定位。
