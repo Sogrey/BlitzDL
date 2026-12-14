@@ -1,6 +1,6 @@
 # BlitzDL 开发状态交接（DEV-STATUS）
 
-> 最后更新：2026-12-14 · 当前版本 **v0.3.14**（latest）· main 与远端同步，**13 笔提交待发 v0.3.15**（7 功能/修复 + 6 文档，截至 b4c778a）· 一期 P0 全部收口，只剩两个 P2
+> 最后更新：2026-12-14 · 当前版本 **v0.3.14**（latest）· 本地领先远端（15 笔待推：一期 P2 两笔 feat + 本文件更新另计）· **一期全部收口（P0 + 两个 P2），待发 v0.3.15**
 > 用途：新对话 / 新协作者快速接入。**改完重要节点请更新本文件**（顶部日期 + 版本 + 状态表）。
 
 ## 一分钟速览
@@ -11,14 +11,14 @@
 | 技术栈 | Rust（core/CLI）+ Tauri 2 + Vue3/TS/Vite + MV3 浏览器扩展 |
 | 仓库 | `F:\github\sogrey\blitzdl`，远端 `git@github.com:Sogrey/BlitzDL.git`（SSH 推送，gh CLI 不可用，CI 用 REST API 轮询） |
 | 当前版本 | **v0.3.14**（tag 已推，Release 16 资产，latest.json 三平台签名，含 gh-pages 扩展同步 b5f2e53） |
-| 待发版本 | **v0.3.15**（未发）：`v0.3.14..b4c778a` 共 **13 笔**（7 功能/修复 + 6 文档，19 文件 +1117/−48），本文件更新另计 1 笔 |
-| 测试水位 | **Rust 77 例 + 前端 114 例全绿**（2026-12-13~14：失败可观测性 +7，救援发布闸门 +1，重复 URL 检测前端 +6，重新下载置灰修复 +1）；CI 4 个 job（Test×3 平台 + Frontend） |
+| 待发版本 | **v0.3.15**（未发）：一期 P0+P2 全部并入（13 笔已推 + 2 笔 feat 本地待推），按发版 SOP 发 |
+| 测试水位 | **Rust 86 例 + 前端 120 例全绿**（2026-12-14：一期 P2 换源续传/mtime/cf-mitigated +13）；CI 4 个 job（Test×3 平台 + Frontend） |
 | CI 状态 | 最新 main `b4c778a` **4/4 全绿**；失败时自动把失败用例名打成 `::error::` 注解并上传 `cargo-test.log`（7 天） |
 | 已装体验证 | 本机 `F:\AI\BlitzDL` 已升至 **0.3.14**（真机 OTA 0.3.13→0.3.14 验证通过：UIA 点版本号→下载并安装→NSIS 静默安装→自动拉起，界面显示 v0.3.14；0.3.13 为用户手动 NSIS 安装） |
-| 本期进度 | 一期 P0 **全部完成并推送**（失败可观测性、重复 URL 检测、重新下载置灰修复、救援计数/发布竞态修复），待 v0.3.15 发版；一期剩余仅两个 P2：换源续传 relink、保留 mtime + `cf-mitigated` |
+| 本期进度 | **一期全部完成**（P0：失败可观测性/重复 URL 检测/重新下载置灰修复/救援计数与竞态修复；P2：换源续传 relink、保留 mtime + cf-mitigated），待 v0.3.15 发版；二期未开工（扩展桥/直播录制/增量更新） |
 | 中期待办 | Edge 商店上架、Windows Authenticode 证书（均为用户决策项） |
 
-## 待发版内容（v0.3.14..b4c778a，13 笔）
+## 待发版内容（v0.3.14..38743eb，15 笔）
 
 | 类型 | 提交 | 内容 |
 | --- | --- | --- |
@@ -28,26 +28,30 @@
 | fix | `3728785` | 救援发布闸门：验证结论落地前拒发新窗口（消除 5s/6s 竞态） |
 | fix | `e524096` | 重新下载成功后重探文件存在性，恢复置灰的完成态按钮 |
 | ci | `09ee536` | 测试失败自动注解用例名 + 上传日志产物 |
+| feat | `ad15523` | **换源续传 relink**（probe_url/allow_validator_change/manager.relink_task/CLI --relink-url）+ **保留服务器 mtime**（三态/File::set_modified）+ **cf-mitigated 识别**（五处响应点/永久错误不烧重试）；附带修复硬失败后空闲 worker 等窗死锁 |
+| feat | `38743eb` | 换源续传 UI（右键菜单+RelinkDialog 预检弹窗）、mtime 全局默认（settings.json）+ 新建面板三态 |
 | docs | 6 笔 | DEV-STATUS 同步与踩坑 #14~#18 |
 
 > 发版链：版本 4 处升 0.3.15 → CRX3 重打 → gh-pages 同步（crx + update.xml）→ tag → Release 16 资产 → 真机 OTA 闭环。
-> 一期两个 P2 是否并入 v0.3.15 **尚未拍板**（既定口径是合走 v0.3.15）；若不并入，直接发当前 13 笔。
+> **v0.3.15 范围已定**：一期 P0+P2 全部并入，无需再等；发完做真机 OTA 闭环。
 
 ## 待决策与已知风险（接管先看）
 
-- **v0.3.15 范围**：两个 P2（relink / mtime+cf-mitigated）是否并入未拍板；不并入则 13 笔（外加本文件更新）直接发。
+- **v0.3.15 范围**：已定——一期 P0+P2 全部并入；推送本地 2 笔 feat 后直接发版。
 - **macOS CI 历史失败**：v0.3.14 窗口期连续 3 次仅 macOS 挂，匿名拿不到 job 日志，无法指认具体用例；
   `f571bec` 修好计数缺陷后已连续绿，且 `3728785` 消除了验证/再发布竞态，倾向已解决（推断，非实证）。
   自 `09ee536` 起失败会自动注解用例名并上传日志，下次复发即可定位。
-- **真机未验**：0.3.14 的跨盘另存为（copy+delete 降级）待用户实际使用观察；`e524096` 的置灰恢复要等
-  v0.3.15 装包/OTA 后复验（当前装的是 0.3.14，修复未生效）。
+- **真机未验**：0.3.14 的跨盘另存为（copy+delete 降级）待用户实际使用观察；置灰恢复（e524096）、
+  换源续传/保留 mtime（ad15523/38743eb）都要等 v0.3.15 装包/OTA 后复验（当前装的是 0.3.14）。
+- **换源续传语义边界**：假定新地址是同一文件的镜像（已下字节直接沿用）；无校验和时内容无法中途验证，
+  UI 已提示建议填 checksum；`cf-mitigated` 只识别不绕过（合规底线，与 web_fetch 同一决策）。
 - **`.temp` 竞品源码副本**：仅本机、未入 git；按借鉴规约只许提炼规格，勿提交、勿片段搬运。
 - **用户决策项**：Edge 商店上架、Windows Authenticode 证书（均未排期）。
 
 ## 仓库地图
 
 ```
-crates/blitzdl-core      下载引擎/manager/校验/HLS/yt-dlp（Rust 全仓 77 例：单元 + 进程内 HTTP 集成）
+crates/blitzdl-core      下载引擎/manager/校验/HLS/yt-dlp（Rust 全仓 86 例：单元 + 进程内 HTTP 集成）
 crates/blitzdl-cli       CLI（clap + indicatif）
 apps/desktop             Vue 前端（src）+ Tauri 壳（src-tauri）
   src/App.vue            主界面（更新提示条、扩展面板、恢复任务、语言切换）
@@ -111,10 +115,10 @@ git tag vX.Y.Z; git push origin main vX.Y.Z
 
 ```powershell
 cargo check --workspace                      # Rust 编译
-cargo test --workspace                       # Rust 77 例
+cargo test --workspace                       # Rust 86 例
 cd apps\desktop
 pnpm exec vue-tsc --noEmit                   # 前端类型
-pnpm test                                    # 前端 114 例（Vitest）
+pnpm test                                    # 前端 120 例（Vitest）
 pnpm build                                   # 构建（含类型检查）
 pnpm tauri dev                               # 本地起桌面端（单实例：先关已装版本）
 pnpm tauri build --bundles nsis              # 本地产安装包（需签名 env，见发版 SOP）
@@ -179,7 +183,7 @@ pnpm tauri build --bundles nsis              # 本地产安装包（需签名 en
 
 | 版本 | 日期 | 要点 |
 | --- | --- | --- |
-| v0.3.15（待发） | 2026-12-14 | 失败可观测性 + 重复 URL 检测 + 救援发布闸门 + CI 失败诊断 + 重新下载置灰修复；Rust 73→77，前端 102→114 |
+| v0.3.15（待发） | 2026-12-14 | 一期收口：失败可观测性 + 重复 URL 检测 + 救援发布闸门 + 换源续传 + 保留 mtime/cf-mitigated + 重新下载置灰修复 + CI 失败诊断；Rust 73→86，前端 102→120 |
 | v0.3.14 | 2026-12-13 | 救援策略升级（多次再切分+增益验证+空片并吞，修复救援从未生效）+ 完成任务重新下载；Rust 测试 68→73 |
 | v0.3.13 | 2026-12-13 | 下载完成操作：打开/所在文件夹/另存为-移动 + 状态化右键菜单 + 删除悬浮下拉 |
 | v0.3.12 | 2026-12-13 | 界面 i18n（zh-CN/en-US + 顶栏切换 + 持久化），前端测试 61→83 |
@@ -195,6 +199,7 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
 深链 `blitzdl://add?url=` / Chrome·Edge 扩展接管下载 / 扩展双安装路径（管理员策略 + 引导式）/
 应用内自动更新（minisign，无证书可更）/ 启动静默自检 + 5s 倒计时关闭提示条 / 任务列表跨重启持久化 /
 按日日志 + 状态栏打开日志目录 / 完成态文件操作（打开·所在文件夹·另存为）+ 重新下载 / 重复 URL 检测 /
+换源续传（relink，CLI+GUI）/ 保留服务器修改时间（全局默认+每任务三态）/ cf-mitigated 人机验证识别 /
 任务卡诊断统计行（重试·救援命中·加速停发）/ 前端单测 + CI（失败自动注解用例）。
 
 ## 设计决策要点（避免新对话走回头路）
@@ -260,6 +265,11 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
     打开/所在文件夹/另存为仍置灰（tooltip 仍是“文件已不存在”）。修复：标记 missing 的 id 在
     任务再次进入完成态时重探，确认存在即从集合移除；watch 改按 id:status 对触发。教训：
     **会话级缓存的生命周期必须覆盖状态机里所有能回到原状态的路径，或干脆以“可逆事件”为准重算。**
+19. **所有者硬失败后，已完工的空闲 worker 会永久等窗，任务永远无法 join**：`run_chunk_worker` 的
+    空闲轮询只看 `has_unfinished()`/击杀开关，失败分片永远未完 → 其它 worker 停在 250ms 轮询，
+    `join handles` 前死锁（存量缺陷，cf-mitigated 集成测试首次踩中）。修复：`SharedCtx.hard_failure`
+    标志——属主非取消类失败时置位，空闲 worker 看到即退；救援连接的吸收型失败不算硬失败。教训：
+    **多 worker 协作任务的“退出条件”必须包含同伴失败路径，不能只看工作是否还有剩余。**
 
 ## 后续计划（按优先级，含 2026-12-13 竞品调研产出排期）
 
@@ -274,8 +284,8 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
 | 一期 | **P0** | 完成任务「重新下载」按钮（用户 2026-12-13 定） | 已实现（6e67e9c，待发版）：完成态新增 ⟳ 按钮，`redownload_task` 以 `try_resume=false` 全新重下（忽略旧 sidecar/残留文件），文件被外部删除后无需先删任务即可重取；右键菜单同项。文件缺失时该按钮不受置灰限制。已随 v0.3.14 发版。 | 0.5 天 |
 | 一期 | ~~**P0**~~ 已完成（已推送，待发版） | 重复 URL 检测（用户 2026-12-13 需求） | 新建下载时按下载地址精确匹配历史任务：命中则弹确认条（当前状态 + 文件是否存在 + 输出路径），主按钮按状态给出「重新下载（完成态）/继续下载（暂停/失败态）/定位（进行中）」，另有「仍要新建/取消」；主动作完成后关闭面板并滚动高亮定位到该任务卡。详见下方「已完成」条目。 | — |
 | 一期 | ~~**P0**~~ 已完成（待发版） | 失败可观测性：重试计数与救援过程进任务详情/日志 | **已实现**（f571bec+5907755+ebaea92）：TaskStats/EngineStats 随 Progress 事件上报（retries / rescuePublished / rescueHits / accelDisabled），TaskInfo 增 4 字段（serde default 兼容旧快照），任务卡 stats 行诊断片段（非零才显示）+ tooltip，失败日志附摘要；HLS 分段重试同一计数。详见下方「已完成」条目。 | — |
-| 一期 | **P2 顺手项** | 换源续传（relink） | 任务中途换 URL：新资源支持 Range 且文件大小一致才允许，进度原样保留；与镜像切换天然契合。 | 1~2 天 |
-| 一期 | **P2 顺手项** | 保留服务器 mtime + 识别 `cf-mitigated` | 完成后按 `Last-Modified` 设置本地文件时间（默认关）；响应含 `cf-mitigated` 判永久错误不浪费重试。 | 0.5 天 |
+| 一期 | ~~**P2**~~ 已完成（ad15523+38743eb，待发版） | 换源续传（relink） | 任务中途换 URL：新资源支持 Range 且文件大小一致才允许，进度原样保留；与镜像切换天然契合。CLI `--relink-url` + GUI 右键菜单/弹窗已落地，详见「已完成」。 | — |
+| 一期 | ~~**P2**~~ 已完成（ad15523，待发版） | 保留服务器 mtime + 识别 `cf-mitigated` | 完成后按 `Last-Modified` 设置本地文件时间：全局默认（settings.json）+ 每任务三态（None 跟随全局）+ CLI `--keep-mtime`；`cf-mitigated: challenge` 五处识别判永久错误不烧重试，只识别不绕过。 | — |
 | 二期 | **P0** | 扩展升级：媒体嗅探 + 请求头透传 + 回环桥 | 用户感知最强。MV3 三段脚本（MAIN world 探针抓 fetch/XHR/媒体地址 + 页面浮层 + 媒体列表侧栏）；桌面端回环 WS + 配对令牌 + 端口探测，把页面请求头（Cookie/Referer/UA）随任务提交，登录态可继承；保留深链作降级路径。风险：权限扩张需重走商店/侧载说明，Cookie 属敏感数据须隐私声明与日志脱敏。 | 3~5 天 |
 | 二期 | **P1** | 直播流录制（无 ENDLIST 的 HLS） | 借竞品路线：自研解析已有（master/AES-128/fMP4），下载执行交给托管 N_m3u8DL-RE（MIT），live 用 `--live-real-time-merge/--live-wait-time/--live-record-limit` 参数 + 正则读进度；先抽通用 `ManagedBinary`（复用 ytdlp.rs 机制）再接入；VOD 路径零回归。需 mock 直播源（本地起无 ENDLIST 滚动 m3u8）验证。 | 4~6 天 |
 | 二期 | **P1** | 增量更新（hdiffpatch） | 0.7~1.2 MB 补丁 vs 全量包（本机 OTA 实测 86s）；发布同时产出全量 + hdiff；客户端验签 latest.json 后打补丁并二次校验哈希签名，失败回落全量。**补丁不得绕过签名校验**。 | 2~3 天 |
@@ -305,6 +315,18 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
 | 校验算法扩展 | "给定 hash 反查算法"的体验点 | — | 行为通用 |
 
 > 判断口径：**"能不能抄"取决于上游许可，不取决于"改动多少"**。GPL 项目一律只提炼规格；MIT/Apache 项目才允许参考代码，且必须保留声明。拿不准时先问用户。
+
+> 已完成（2026-12-14）：**一期 P2 收口：换源续传 relink + 保留服务器 mtime + cf-mitigated 识别**
+> （ad15523 core/cli + 38743eb desktop，待随 v0.3.15 发版）。换源续传：暂停/失败任务切换到同一文件
+> 镜像，新源须 Range 且大小完全一致；core 用 `allow_validator_change` 只在显式换源时放行 If-Range
+> 一致性（其余采纳条件不变），manager.relink_task 拒绝大小不一致/无 Range/大小未知/进行中；
+> CLI `--resume META --relink-url URL`；GUI 右键菜单 + RelinkDialog 预检弹窗。保留 mtime：
+> `preserve_mtime` 三态（None 跟随全局默认，settings.json 持久化；Some 覆盖），finalize 后
+> `File::set_modified`（零新依赖，httpdate 解析）；新建面板三态单选 + CLI `--keep-mtime`；HLS 不设。
+> cf-mitigated：probe/分块/单流/HLS playlist/segment 五处识别 `challenge`，永久错误
+> `Error::BlockedByChallenge` 不烧重试预算；只识别不绕过（合规底线，与 web_fetch 同一决策）。
+> 附带修复存量死锁：所有者硬失败后空闲 worker 永久等窗（踩坑 #19）。测试：Rust 77→86、前端 114→120。
+> 真机验证随 v0.3.15。
 
 > 已完成（2026-12-13）：**重新下载后置灰的文件操作按钮不恢复（用户真机反馈，待随 v0.3.15 发版）**。
 > 根因：App.vue 的文件存在性探测每会话每任务只探一次，且 `missingFiles` 只加不清——文件被外部删除
@@ -402,10 +424,10 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
 
 1. 先读本文件顶部「一分钟速览 + 待发版内容」+ `README.zh-CN.md`（功能/发版章节）；
 2. `git log --oneline v0.3.14..HEAD` 与 `git status` 确认待发版清单与工作区状态；
-3. 动手前跑 `cargo test --workspace`（77 例）与 `cd apps\desktop && pnpm test`（114 例）确认基线全绿；
+3. 动手前跑 `cargo test --workspace`（86 例）与 `cd apps\desktop && pnpm test`（120 例）确认基线全绿；
 4. 遵守「协作与提交规则」一节（方案先行 / 语义分组提交 / 推送与发版先确认）；
    界面偏好图标按钮/紧凑布局/深色主题，文档用中文；
 5. 涉及删除、改写历史、轮换密钥、对外发布等敏感操作仍需用户明确确认；
-6. 发版前先确认一期两个 P2 是否并入；v0.3.15 严格走发版 SOP，发完做真机 OTA 闭环。
+6. v0.3.15 范围已定（一期 P0+P2 全部并入）：推送本地提交后严格走发版 SOP，发完做真机 OTA 闭环。
 
 > AI生成
