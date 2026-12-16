@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "blitzdl-cli"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "anyhow",
  "blitzdl-core",
@@ -348,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "blitzdl-core"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "aes",
  "anyhow",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "blitzdl-desktop"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "blitzdl-core",
  "chrono",
