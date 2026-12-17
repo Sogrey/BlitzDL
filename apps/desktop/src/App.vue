@@ -66,6 +66,8 @@ const {
   updCountdown,
   checkForUpdate,
   installUpdate,
+  retryUpdate,
+  openReleasesPage,
   dismissUpdate,
   destroy: destroyUpdater,
 } = useUpdater(appVersion, t);
@@ -495,6 +497,14 @@ onUnmounted(() => {
         }}<span v-if="updCountdown > 0" class="upd-count">{{ t("app.update.countdown", { seconds: updCountdown }) }}</span></span>
       <button v-if="updState === 'available'" class="btn primary small" type="button" @click="installUpdate">
         {{ t("app.update.install") }}
+      </button>
+      <!-- Failure is actionable, not a notification: retry the same step, or
+           fall back to the release page when no download URL is reachable. -->
+      <button v-if="updState === 'error'" class="btn primary small" type="button" @click="retryUpdate">
+        {{ t("app.update.retry") }}
+      </button>
+      <button v-if="updState === 'error'" class="btn ghost small" type="button" @click="openReleasesPage">
+        {{ t("app.update.manual") }}
       </button>
       <button
         v-if="updState !== 'checking' && updState !== 'downloading'"

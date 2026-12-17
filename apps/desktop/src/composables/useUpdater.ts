@@ -1,4 +1,5 @@
 import { ref, type Ref } from "vue";
+import { invoke } from "@tauri-apps/api/core";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { exit, relaunch } from "@tauri-apps/plugin-process";
 import type { Translate } from "../i18n";
@@ -16,6 +17,13 @@ import type { Translate } from "../i18n";
  * The startup auto-check is `silent`: no "checking…" flash, and `latest` or
  * an unreachable endpoint shows NOTHING — the banner only appears when an
  * update actually exists. Manual clicks always show full feedback.
+ *
+ * Failures remember which half broke (`updErrorStage`): a failed check is a
+ * 5s FYI that closes itself, while a failed download is actionable — the
+ * user needs time to hit "retry" or "manual download", so that banner stays
+ * put until they act on it. This matters: on 2026-12-17 the release manifest
+ * pointed at a mirror domain that had gone NXDOMAIN, and a self-closing
+ * "更新失败" banner left the user with nothing but a dead end.
  */
 
 /** "Already latest" / "check failed" is pure FYI — nobody wants it parked
@@ -37,6 +45,9 @@ export function useUpdater(appVersion: Ref<string>, t: Translate) {
   const updMsg = ref("");
   const updCountdown = ref(0);
   const updPct = ref(0);
+  /** Which half of the flow produced the current error banner. Drives what
+   * "retry" re-runs and whether the banner auto-closes. */
+  const updErrorStage = ref<"check" | "install" | null>(null);
   let pendingUpdate: Update | null = null;
   let bannerTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -73,6 +84,7 @@ export function useUpdater(appVersion: Ref<string>, t: Translate) {
     cancelBannerCountdown();
     updState.value = "idle";
     updMsg.value = "";
+    updErrorStage.value = null;
   }
 
   async function checkForUpdate(silent = false): Promise<void> {
@@ -80,6 +92,7 @@ export function useUpdater(appVersion: Ref<string>, t: Translate) {
       return;
     // A new check supersedes whatever banner (and countdown) is showing.
     cancelBannerCountdown();
+    updErrorStage.value = null;
     updState.value = "checking";
     if (!silent) updMsg.value = t("app.update.checking");
     try {
@@ -103,6 +116,7 @@ export function useUpdater(appVersion: Ref<string>, t: Translate) {
       updState.value = "idle";
       if (!silent) {
         updState.value = "error";
+        updErrorStage.value = "check";
         updMsg.value = t("app.update.checkFailed", { error: String(e) });
         startBannerCountdown();
       }
@@ -111,6 +125,9 @@ export function useUpdater(appVersion: Ref<string>, t: Translate) {
 
   async function installUpdate(): Promise<void> {
     if (!pendingUpdate) return;
+    // Retrying after a failed download: this banner is ours to clear.
+    cancelBannerCountdown();
+    updErrorStage.value = null;
     updState.value = "downloading";
     updMsg.value = t("app.update.downloading");
     updPct.value = 0;
@@ -148,7 +165,31 @@ export function useUpdater(appVersion: Ref<string>, t: Translate) {
       }
     } catch (e) {
       updState.value = "error";
+      // No countdown: a failed download needs a user decision (retry or
+      // fetch it manually), not a banner that vanishes mid-read.
+      updErrorStage.value = "install";
       updMsg.value = t("app.update.failed", { error: String(e) });
+    }
+  }
+
+  /** Re-run whatever failed: a failed check repeats the check, a failed
+   * download repeats the download (same update object, fresh connection). */
+  async function retryUpdate(): Promise<void> {
+    if (updErrorStage.value === "install" && pendingUpdate) {
+      await installUpdate();
+      return;
+    }
+    await checkForUpdate(false);
+  }
+
+  /** Manual escape hatch — opens the release page in the default browser. */
+  async function openReleasesPage(): Promise<void> {
+    try {
+      await invoke("open_releases_page");
+    } catch (e) {
+      updState.value = "error";
+      updErrorStage.value = "install";
+      updMsg.value = t("app.update.openFailed", { error: String(e) });
     }
   }
 
@@ -162,8 +203,11 @@ export function useUpdater(appVersion: Ref<string>, t: Translate) {
     updMsg,
     updPct,
     updCountdown,
+    updErrorStage,
     checkForUpdate,
     installUpdate,
+    retryUpdate,
+    openReleasesPage,
     dismissUpdate,
     destroy,
   };

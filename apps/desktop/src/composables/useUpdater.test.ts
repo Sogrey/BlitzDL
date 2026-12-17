@@ -4,7 +4,9 @@ import { ref } from "vue";
 const checkMock = vi.hoisted(() => vi.fn());
 const exitMock = vi.hoisted(() => vi.fn());
 const relaunchMock = vi.hoisted(() => vi.fn());
+const invokeMock = vi.hoisted(() => vi.fn());
 
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: checkMock }));
 vi.mock("@tauri-apps/plugin-process", () => ({
   exit: exitMock,
@@ -32,6 +34,7 @@ beforeEach(() => {
   checkMock.mockReset();
   exitMock.mockReset();
   relaunchMock.mockReset();
+  invokeMock.mockReset();
 });
 
 afterEach(() => {
@@ -224,6 +227,88 @@ describe("installUpdate", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("download failure is actionable (mirror gone, no dead end)", () => {
+  /** An update whose download always/once rejects — the 2026-12-17 shape:
+   * manifest URL points at a host that no longer resolves. */
+  function failingUpdate() {
+    return {
+      version: "2.0.0",
+      downloadAndInstall: vi.fn(() => Promise.reject(new Error("error sending request"))),
+    };
+  }
+
+  it("keeps the banner up instead of auto-closing after 5s", async () => {
+    checkMock.mockResolvedValue(failingUpdate());
+    const u = makeUpdater();
+    await u.checkForUpdate(false);
+    await u.installUpdate();
+    expect(u.updState.value).toBe("error");
+    expect(u.updErrorStage.value).toBe("install");
+    expect(u.updCountdown.value).toBe(0);
+    tickSeconds(60);
+    // Still there: the user needs time to click retry / manual download.
+    expect(u.updState.value).toBe("error");
+    expect(u.updMsg.value).toContain("更新失败");
+  });
+
+  it("retry after a download failure re-runs the download, not the check", async () => {
+    const downloader = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("net down"))
+      .mockResolvedValueOnce(undefined);
+    checkMock.mockResolvedValue({ version: "2.0.0", downloadAndInstall: downloader });
+    vi.stubGlobal("navigator", { userAgent: "Windows NT 10.0" });
+    try {
+      const u = makeUpdater();
+      await u.checkForUpdate(false);
+      await u.installUpdate();
+      expect(u.updState.value).toBe("error");
+
+      await u.retryUpdate();
+      expect(downloader).toHaveBeenCalledTimes(2);
+      expect(checkMock).toHaveBeenCalledTimes(1); // no second check
+      expect(u.updErrorStage.value).toBeNull();
+      // Second attempt succeeded → Windows install path reached.
+      vi.advanceTimersByTime(900);
+      expect(exitMock).toHaveBeenCalledWith(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("retry after a failed check re-runs the check", async () => {
+    checkMock.mockRejectedValueOnce(new Error("offline"));
+    const u = makeUpdater();
+    await u.checkForUpdate(false);
+    expect(u.updErrorStage.value).toBe("check");
+
+    checkMock.mockResolvedValueOnce(null);
+    await u.retryUpdate();
+    expect(checkMock).toHaveBeenCalledTimes(2);
+    expect(u.updState.value).toBe("latest");
+    expect(u.updErrorStage.value).toBeNull();
+  });
+});
+
+describe("openReleasesPage", () => {
+  it("calls the Rust command that opens the release page", async () => {
+    invokeMock.mockResolvedValue(undefined);
+    const u = makeUpdater();
+    await u.openReleasesPage();
+    expect(invokeMock).toHaveBeenCalledWith("open_releases_page");
+    expect(u.updState.value).toBe("idle");
+  });
+
+  it("surfaces a localized error when the browser cannot be opened", async () => {
+    invokeMock.mockRejectedValue(new Error("no handler"));
+    const u = makeUpdater();
+    await u.openReleasesPage();
+    expect(u.updState.value).toBe("error");
+    expect(u.updMsg.value).toContain("无法打开浏览器");
+    expect(u.updMsg.value).toContain("no handler");
   });
 });
 

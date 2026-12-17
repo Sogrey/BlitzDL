@@ -649,6 +649,40 @@ fn remove_browser_extension_admin() -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Open the project's release page in the default browser. This is the manual
+/// escape hatch when the in-app updater cannot reach any download URL: the
+/// user still gets the installer with one click instead of a dead-end error.
+#[tauri::command]
+fn open_releases_page() -> std::result::Result<(), String> {
+    const URL: &str = "https://github.com/Sogrey/BlitzDL/releases/latest";
+    #[cfg(target_os = "windows")]
+    {
+        // rundll32 keeps this windowless (`start` would flash a console).
+        std::process::Command::new("rundll32.exe")
+            .arg("url.dll,FileProtocolHandler")
+            .arg(URL)
+            .spawn()
+            .map_err(|e| format!("无法打开浏览器：{e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(URL)
+            .spawn()
+            .map_err(|e| format!("无法打开浏览器：{e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(URL)
+            .spawn()
+            .map_err(|e| format!("无法打开浏览器：{e}"))?;
+        Ok(())
+    }
+}
+
 /// Open the browser's extension management page on top of the user's
 /// existing session (the "guided install" entry point). Prefers Edge on
 /// Windows, falls back to Chrome, then to the OS default handler.
@@ -1178,6 +1212,7 @@ pub fn run() -> Result<()> {
         install_browser_extension_admin,
         remove_browser_extension_admin,
         open_extensions_page,
+        open_releases_page,
         open_in_file_manager,
         open_file,
         show_in_folder,
@@ -1205,6 +1240,7 @@ pub fn run() -> Result<()> {
         browser_extension_path,
         open_logs_dir,
         open_extensions_page,
+        open_releases_page,
         open_in_file_manager,
         open_file,
         show_in_folder,
