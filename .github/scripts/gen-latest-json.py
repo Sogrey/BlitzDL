@@ -9,9 +9,17 @@ them together at publish time.
 Usage:  GITHUB_REF_NAME=v0.3.2 GITHUB_REPOSITORY=Sogrey/BlitzDL \
         python3 .github/scripts/gen-latest-json.py release
 
-The download URLs are prefixed with the ghfast.top mirror because raw
-GitHub asset downloads are unreachable for most users in mainland China.
-Set BLITZDL_UPDATE_URL_BASE to override (e.g. a self-hosted mirror).
+Download URLs default to the plain GitHub release asset URL. Do NOT bake a
+third-party mirror (ghfast.top and friends) into this file by default: the
+manifest is the one place an update URL can be pinned, so a mirror that
+disappears takes OTA down for every installed version at once — that is
+exactly what happened on 2026-12-17 (ghfast.top went NXDOMAIN and every
+0.3.16 client failed with "error sending request"). Mirrors are free
+services with a short half-life; treat them as an opt-in.
+
+Set BLITZDL_UPDATE_URL_BASE to point the manifest at a stable source you
+control (e.g. an object store) when one exists: it must end at the directory
+holding the assets, without a trailing slash.
 """
 
 import json
@@ -27,7 +35,7 @@ version = tag.lstrip("v")
 
 url_base = os.environ.get(
     "BLITZDL_UPDATE_URL_BASE",
-    f"https://ghfast.top/https://github.com/{repo}/releases/download/{tag}",
+    f"https://github.com/{repo}/releases/download/{tag}",
 )
 
 
