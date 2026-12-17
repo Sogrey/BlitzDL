@@ -236,9 +236,12 @@ the banner when an update actually exists (never when up to date or offline).
 - Desktop auto-update covers Windows and macOS **Apple Silicon**. Intel Mac
   desktop builds were dropped in 0.3.2 (GitHub retired the Intel macOS
   runner); Intel Mac users can use the CLI builds.
-- Update endpoints are tried in order (`ghfast.top` mirror first, then the
-  GitHub Release URL) because direct GitHub downloads are unreachable for
-  many users in mainland China.
+- Update checks and installer downloads go straight to GitHub Releases. No
+  third-party mirror is baked in: those free "accelerator" domains die often,
+  and a mirror pinned inside `latest.json` takes OTA down for every installed
+  version at once. A mirror can be opted in at release time via
+  `BLITZDL_UPDATE_URL_BASE`; a failed download offers retry and a manual
+  download link instead of a dead end.
 
 ## Roadmap
 

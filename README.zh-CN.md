@@ -234,7 +234,9 @@ AES-128 解密与 fMP4 init 分片），暂存到兼作断点状态的 `<输出>
   自动更新只是把已验签的新安装包交给系统安装器，不会因此被拦。
 - 桌面端自动更新覆盖 Windows 与 macOS（Apple Silicon）。macOS Intel 桌面安装包自 0.3.2 起不再构建
   （GitHub 已下线 Intel macOS runner），Intel Mac 用户请使用 CLI 版本。
-- 更新源依次尝试 `ghfast.top` 镜像与 GitHub Release 直链，国内网络优先走镜像。
+- 更新检查与安装包下载直接走 GitHub Release，**不预置第三方镜像**：这类免费加速域名生死无常，
+  而镜像一旦写进 `latest.json`，就等于让所有已安装版本的 OTA 一起失效。需要镜像时可在发版时用
+  `BLITZDL_UPDATE_URL_BASE` 显式指定；下载失败时横幅提供「重试」与「手动下载」两条出路。
 
 ## 发布
 

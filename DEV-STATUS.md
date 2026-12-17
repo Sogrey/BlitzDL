@@ -1,6 +1,6 @@
 # BlitzDL 开发状态交接（DEV-STATUS）
 
-> 最后更新：2026-12-15 · 当前版本 **v0.3.16**（Release `run#22` success、16 资产、latest.json 0.3.16 三平台签名、真机已运行 0.3.16，均已核对）· 使用文档已上线 [Wiki](https://github.com/Sogrey/BlitzDL/wiki)（9 页）· **本地待发**：空状态错显修复（踩坑 #21，已推送、未发版）· 二期已出开工方案（仅规划、未开工）
+> 最后更新：2026-12-17 · 当前版本 **v0.3.18**（tag 已推、CI 待轮询）· v0.3.17 为空状态错显修复（踩坑 #21，已发版）· **本版主题：更新链路去第三方镜像 + 下载失败可重试/手动下载（踩坑 #22）** · 使用文档已上线 [Wiki](https://github.com/Sogrey/BlitzDL/wiki)（9 页）· 二期已出开工方案（仅规划、未开工）
 > 用途：新对话 / 新协作者快速接入。**改完重要节点请更新本文件**（顶部日期 + 版本 + 状态表）。
 
 ## 一分钟速览
@@ -10,12 +10,12 @@
 | 项目 | BlitzDL：免费开源多线程下载器（对标 IDM/迅雷极简版），MIT |
 | 技术栈 | Rust（core/CLI）+ Tauri 2 + Vue3/TS/Vite + MV3 浏览器扩展 |
 | 仓库 | `F:\github\sogrey\blitzdl`，远端 `git@github.com:Sogrey/BlitzDL.git`（SSH 推送，gh CLI 不可用，CI 用 REST API 轮询） |
-| 当前版本 | **v0.3.16**（tag 已推；Release `run#22` success、16 资产、latest.json 0.3.16 三平台签名、真机已运行 0.3.16——2026-12-15 已逐项核对） |
-| 发版记录 | 2026-12-14 发 v0.3.16：升版 e14c85e → CRX3 重打（扩展 ID 校验一致）→ gh-pages 同步（35bb65d）→ tag 已推 → Release `run#22` success → 16 资产、latest.json 0.3.16 三平台签名；2026-12-15 补核全部通过 |
-| 测试水位 | **Rust 86 例 + 前端 123 例全绿**（本地）；CI 4 个 job（Test×3 平台 + Frontend） |
-| CI 状态 | main `5257fcf`（`run#48`）4/4 job success；Release `e14c85e`（`run#22`）success；失败时自动把失败用例名打成 `::error::` 注解并上传 `cargo-test.log`（7 天） |
-| 已装体验证 | 本机 `F:\AI\BlitzDL` 已运行 **0.3.16**（exe FileVersion=0.3.16）；用户真机已复验「新建下载」按钮生效；0.3.15 窗口期发现的空状态错显（踩坑 #21）本地已修、待下版 |
-| 本期进度 | 一期全部完成并发布；**v0.3.16 待发版**：手动新建下载按钮无效修复（存量回归，踩坑 #20）；二期已出开工方案（见后续计划「二期开工方案」，未开工） |
+| 当前版本 | **v0.3.18**（tag 已推；CI/Release 待轮询，下游记录见「发版记录」） |
+| 发版记录 | 2026-12-14 v0.3.16（`run#22`，16 资产，踩坑 #20 修复）；2026-12-16 v0.3.17（空状态错显修复，踩坑 #21）；2026-12-17 v0.3.18：更新清单/端点去 ghfast 镜像 + 失败可重试/手动下载 + 扩展自更新改直链（踩坑 #22） |
+| 测试水位 | **Rust 86 例 + 前端 128 例全绿**（本地）；CI 4 个 job（Test×3 平台 + Frontend） |
+| CI 状态 | main `c7e1c34`（v0.3.17）为上一已核基线；v0.3.18 的 main/tag 推送后待轮询；失败时自动把失败用例名打成 `::error::` 注解并上传 `cargo-test.log`（7 天） |
+| 已装体验证 | 本机 `F:\AI\BlitzDL` 为 0.3.16；用户真机 0.3.16 曾遇「OTA 下载失败」（ghfast 域名消失，踩坑 #22），已为对方下好 0.3.17 安装包并核对 SHA256；0.3.18 待升级复验 |
+| 本期进度 | 一期全部完成并发布；**v0.3.17 已发**（空状态修复）；**v0.3.18 进行中**：更新链路去镜像 + 失败兜底；二期已出开工方案（见后续计划「二期开工方案」，未开工） |
 | 中期待办 | Edge 商店上架、Windows Authenticode 证书（均为用户决策项） |
 | 文档入口 | 使用文档：<https://github.com/Sogrey/BlitzDL/wiki>（9 页 + 侧边栏）；**内容源目录 `.temp/wiki/`，Wiki 克隆 `.temp/wiki-repo/`**（均本地未入库，改完 `git push` 到 wiki 仓库即可）；开发者手册：仓库根 `DEV-STATUS.md` |
 
@@ -69,6 +69,11 @@
   UI 已提示建议填 checksum；`cf-mitigated` 只识别不绕过（合规底线，与 web_fetch 同一决策）。
 - **`.temp` 竞品源码副本**：仅本机、未入 git；按借鉴规约只许提炼规格，勿提交、勿片段搬运。
 - **用户决策项**：Edge 商店上架、Windows Authenticode 证书（均未排期）。
+- **更新源的长期方案（待用户拍板，踩坑 #22 的后续）**：现为 GitHub 直链，本机实测约 13 KB/s 且会断流
+  （2.94MB 安装包首次下载在 2.60MB 处 `ResponseEnded`，靠 Range 续传补齐）。候选：①自建源（`sogrey.top`
+  或对象存储托管 `latest.json` + 安装包，需用户提供托管与上传方式）；②用 BlitzDL 自家多线程/续传引擎
+  下载安装包（多前缀并行重试 + minisign 校验 + 交给 NSIS，约 1~2 天）。公共免费镜像当晚实测全挂，
+  不可作为长期依赖。
 
 ## 仓库地图
 
@@ -109,7 +114,8 @@ node .temp\verify-crx.mjs   # 可选：校验扩展 ID 一致
 git tag vX.Y.Z; git push origin main vX.Y.Z
 # 4) 轮询 CI（约 9~16 分钟）：
 #    Invoke-RestMethod "https://api.github.com/repos/Sogrey/BlitzDL/actions/workflows/release.yml/runs?per_page=1"
-# 5) 验证：Release 资产 = 16 个；latest.json version 正确（走 ghfast.top 镜像可取）
+# 5) 验证：Release 资产 = 16 个；latest.json version 正确（取 Release 直链，manifest 里不应出现任何
+#    第三方镜像域名——踩坑 #22）
 # 6) 真机 OTA：启动 F:\AI\BlitzDL\blitzdl-desktop.exe → 点版本号 →（更新条）下载并安装
 #    → 应用自动退出 → NSIS 静默安装 → 自动拉起。UIA 可自动点击：
 #    AutomationElement.FromHandle(MainWindowHandle) → Name="vX.Y.Z" / "下载并安装" → Invoke()
@@ -205,6 +211,8 @@ pnpm tauri build --bundles nsis              # 本地产安装包（需签名 en
 
 | 版本 | 日期 | 要点 |
 | --- | --- | --- |
+| v0.3.18 | 2026-12-17 | 更新链路去第三方镜像（manifest 直链 + 端点精简 + 扩展 update.xml 直链）+ 下载失败可重试/手动下载；前端 123→128 |
+| v0.3.17 | 2026-12-16 | 有任务仍显示「还没有下载任务」空状态修复（v-else 被 opError 提示条截胡，踩坑 #21） |
 | v0.3.16 | 2026-12-14 | 手动「新建下载」按钮无效修复（v0.3.0 存量回归，踩坑 #20）；前端 120→122 |
 | v0.3.15 | 2026-12-14 | 一期收口：失败可观测性 + 重复 URL 检测 + 救援发布闸门 + 换源续传 + 保留 mtime/cf-mitigated + 重新下载置灰修复 + CI 失败诊断；Rust 73→86，前端 102→120 |
 | v0.3.14 | 2026-12-13 | 救援策略升级（多次再切分+增益验证+空片并吞，修复救援从未生效）+ 完成任务重新下载；Rust 测试 68→73 |
@@ -304,6 +312,16 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
     与任务数量无关——有 3 个任务时“还没有下载任务”照旧出现在列表下方（v0.3.13~v0.3.16）。教训：
     **列表/空态这类成对模板用显式条件（`v-if="!list.length"`）而不是 `v-else`**；在成对结构之间插新元素前，
     先确认没有 `v-else` 会被“截胡”。测试上：只测“空列表有空状态”不够，必须反向测“有任务时无空状态”。
+22. **把第三方镜像写进发布产物，等于让所有已安装版本的 OTA 共享同一个单点**：`latest.json` 的平台
+    URL 全被前缀成 `https://ghfast.top/https://github.com/…`，而检查更新还有第二个直链 endpoint 兜底
+    ——于是用户看到的是「能发现新版本、一点下载立刻失败」。2026-12-17 晚 ghfast.top 在 `.top` 注册局
+    层面变为 **NXDOMAIN**（阿里 DoH 权威 Status=3；223.5.5.5 / 8.8.8.8 / 路由器 DNS 一致复现），
+    0.3.16 → 0.3.17 的 OTA 报 `error sending request for url (https://ghfast.top/…)`。教训：
+    ①**发布产物里不放会死的第三方域名**，镜像只能是发版时的显式开关（`BLITZDL_UPDATE_URL_BASE`）；
+    ②检查链路有兜底 ≠ 下载有兜底，manifest 里的 URL 是唯一真源；③同夜实测 gh-proxy.com 404、
+    ghproxy.net / gh.llkk.cc / github.moeyy.xyz 25s 超时、ghproxy.cc TLS 失败、hub.gitmirror.com
+    NXDOMAIN、homeboyc.cn 403——**「换一个镜像」不构成修复**；④失败横幅必须给「重试 + 手动下载」，
+    不能 5 秒自动消失只留一条截断 URL（v0.3.18 已改）。
 
 ## 后续计划（按优先级，含 2026-12-13 竞品调研产出排期）
 
@@ -363,7 +381,7 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
 | 深链已成型可降级 | `parse_deep_link_url` / `emit_deep_link` / `take_deep_link` + 单实例回调 | WS 不通时保留深链路径，用户无感 |
 | HLS 显式拒绝直播 | `hls.rs:199` 解析 ENDLIST，`hls.rs:300` 返回 "live stream detected … only VOD is supported" | 直播需外部引擎或扩展滚动词法解析 |
 | 托管二进制模式可抽层 | `ytdlp.rs` 的 `binary_dir()` / `binary_name()` / `ensure_binary()` / `download_managed()`（PATH 优先 → 官方源下载到 `%LOCALAPPDATA%\blitzdl\bin`） | 直播引擎与 hdiffpatch 均可复用 |
-| 更新链路 | `tauri-plugin-updater` + 双 endpoint（ghfast 镜像优先）+ 三平台 `.sig`；`latest.json` 由 `.github/scripts/gen-latest-json.py` 生成 | 增量更新需在此之上加"补丁"轨，不得绕过签名 |
+| 更新链路 | `tauri-plugin-updater` + 单 endpoint（GitHub 直链）+ 三平台 `.sig`；`latest.json` 由 `.github/scripts/gen-latest-json.py` 生成，**默认直链**，镜像仅在发版时用 `BLITZDL_UPDATE_URL_BASE` 显式开启（踩坑 #22） | 增量更新需在此之上加"补丁"轨，不得绕过签名；不要往 manifest 里写第三方镜像域名 |
 | 发布流水线 | `release.yml`：`cli`(5 平台) / `extension` / `desktop`(3 平台) / `release`(`needs` 三者)；Flatten 白名单含 `*.sig` | 新增 `.hdiff` 需同步改白名单（踩坑 #2 同类） |
 
 #### A. 扩展桥（P0，3~5 天）
@@ -452,6 +470,17 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
 > `Error::BlockedByChallenge` 不烧重试预算；只识别不绕过（合规底线，与 web_fetch 同一决策）。
 > 附带修复存量死锁：所有者硬失败后空闲 worker 永久等窗（踩坑 #19）。测试：Rust 77→86、前端 114→120。
 > 真机验证随 v0.3.15。
+
+> 已完成（2026-12-17）：**更新下载失败（用户真机反馈：点「下载并安装」报 `error sending request`）**。
+> 根因：发布产物把安装包 URL 前缀成 `ghfast.top` 镜像，该域名当日在注册局层面变为 NXDOMAIN
+> （踩坑 #22），与用户网络无关；检查更新靠第二个直链 endpoint 仍能查到版本，所以表象是“能查不能下”。
+> 修复（v0.3.18）：`gen-latest-json.py` 默认输出 GitHub 直链、镜像降级为 `BLITZDL_UPDATE_URL_BASE`
+> 显式开启；`tauri.conf.json` 检查端点只留直链；扩展强制安装的 `update.xml`（`lib.rs` +
+> gh-pages）同步改直链并随 0.3.18 重打 CRX（扩展 ID 校验一致，gh-pages `48f6c6d`）；更新失败
+> 横幅不再 5 秒自动关闭，按失败阶段区分「重试」（重跑同一步）与「手动下载」（新增
+> `open_releases_page` 命令拉起 Release 页）。测试：前端 123→128（4 例失败兜底 + 1 例命令调用），
+> vue-tsc 零错误，Rust 86 例不变。附带：用户当前 0.3.16 的安装包已代为下载并核对 SHA256
+> （`e412f876…`，与 Release `SHA256SUMS.txt` 一致）。
 
 > 已完成（2026-12-15）：**有任务却仍显示「还没有下载任务」空状态（用户真机反馈，本地已修、未推送未发版）**。
 > 根因：空状态用的是 `v-else`，而它与列表（`v-if="list.length"`）之间在 `8eed821`（v0.3.13）插入了
