@@ -422,12 +422,13 @@ const EXTENSION_ID: &str = "dpmihmfoalenmdodnpkapinocedodcpl";
 /// restricts force-installs to Edge Add-ons store items only — there the
 /// guided install (developer mode) is the supported path.
 ///
-/// Routed through the ghfast.top mirror: plain raw.githubusercontent.com is
-/// unreliable from mainland China, and a browser that cannot fetch this file
-/// silently never installs the extension. The CRX itself is mirrored too
-/// (see gh-pages/extension/update.xml).
+/// Points straight at raw.githubusercontent.com. It used to be wrapped in the
+/// ghfast.top mirror, but that domain went NXDOMAIN on 2026-12-17 and took
+/// every dependent URL with it — a browser that cannot fetch this file
+/// silently never installs the extension, so a dead third party is worse than
+/// a slow origin. Same rule as the updater manifest: no mirror by default.
 const CHROME_EXT_UPDATE_URL: &str =
-    "https://ghfast.top/https://raw.githubusercontent.com/Sogrey/BlitzDL/gh-pages/extension/update.xml";
+    "https://raw.githubusercontent.com/Sogrey/BlitzDL/gh-pages/extension/update.xml";
 
 /// Browser policy registry roots (HKLM) for extension force-install.
 /// Edge entry is only written on AD-domain machines (store-only rule).
