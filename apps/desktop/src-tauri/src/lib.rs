@@ -16,6 +16,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_log::{Target, TargetKind};
 
 mod dailylog;
+mod handoff;
 mod store;
 use store::TaskStore;
 
@@ -1108,6 +1109,25 @@ pub fn run() -> Result<()> {
                 log::info!("深度链接冷启动: {}", redact_url(&url));
                 let state = app.state::<DesktopState>();
                 *state.pending_link.lock().unwrap() = Some(url);
+            }
+
+            // Extension hand-off over loopback (see handoff.rs). The warm
+            // path for downloads: the extension asks first, so nothing is
+            // cancelled unless we answer 200 — a user who declines (or an app
+            // that is not running) leaves the download in the browser.
+            {
+                let handle = app.handle().clone();
+                let started = handoff::start(move |url| {
+                    log::info!("扩展交来下载: {}", redact_url(&url));
+                    emit_deep_link(&handle, url);
+                });
+                match started {
+                    Some(port) => log::info!("扩展回环桥监听 127.0.0.1:{port}"),
+                    None => log::warn!(
+                        "扩展回环桥未能绑定 127.0.0.1:{:?}（端口被占用）——扩展将回退到浏览器下载",
+                        handoff::PORT_RANGE
+                    ),
+                }
             }
 
             let app = app.handle().clone();
