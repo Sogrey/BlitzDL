@@ -47,6 +47,7 @@
     "resources": {
       "../../../apps/extension/manifest.json": "extension/manifest.json",
       "../../../apps/extension/background.js": "extension/background.js",
+      "../../../apps/extension/alt.js": "extension/alt.js",
       "../../../apps/extension/popup.html": "extension/popup.html",
       "../../../apps/extension/popup.js": "extension/popup.js",
       "../../../apps/extension/icons/16.png": "extension/icons/16.png",
