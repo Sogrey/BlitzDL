@@ -1,6 +1,6 @@
 # BlitzDL 开发状态交接（DEV-STATUS）
 
-> 最后更新：2026-12-19 · 当前版本 **v0.3.19**（扩展交接改本地回环 + Alt 旁路；已本地打包安装并真机验证握手通过，待推 tag）· v0.3.18 为更新链路去第三方镜像 + 下载失败可重试（踩坑 #22）· v0.3.17 为空状态错显修复（踩坑 #21）· 使用文档已上线 [Wiki](https://github.com/Sogrey/BlitzDL/wiki)（9 页）· 二期已出开工方案（仅规划、未开工）
+> 最后更新：2026-12-19 · 当前版本 **v0.3.19 已发布**（Release `#25`，12 资产——macOS 两 job 又遇偶发 cancelled，需网页 Re-run 补 dmg；扩展交接改本地回环 + Alt 旁路，真机验证握手通过）· v0.3.18 为更新链路去第三方镜像 + 下载失败可重试（踩坑 #22）· 使用文档已上线 [Wiki](https://github.com/Sogrey/BlitzDL/wiki)（9 页）· 二期已出开工方案（仅规划、未开工）
 > 用途：新对话 / 新协作者快速接入。**改完重要节点请更新本文件**（顶部日期 + 版本 + 状态表）。
 
 ## 一分钟速览
@@ -10,12 +10,12 @@
 | 项目 | BlitzDL：免费开源多线程下载器（对标 IDM/迅雷极简版），MIT |
 | 技术栈 | Rust（core/CLI）+ Tauri 2 + Vue3/TS/Vite + MV3 浏览器扩展 |
 | 仓库 | `F:\github\sogrey\blitzdl`，远端 `git@github.com:Sogrey/BlitzDL.git`（SSH 推送，gh CLI 不可用，CI 用 REST API 轮询） |
-| 当前版本 | **v0.3.19**（扩展交接改本地回环；本地 0.3.19 已安装到 `F:\AI\BlitzDL` 并验证握手） |
-| 发版记录 | 2026-12-14 v0.3.16（`run#22`）；2026-12-16 v0.3.17（踩坑 #21）；2026-12-17 v0.3.18（踩坑 #22，`#24`，12 资产 macOS job cancelled）；2026-12-19 v0.3.19：升版 `3e10a79` → CRX3 重打（ID 校验一致，34348B）→ gh-pages `1fd3cf3`（update.xml version 0.3.19 + 直链）→ tag 推送 |
+| 当前版本 | **v0.3.19**（已发版；本机 `F:\AI\BlitzDL` 已装并验证握手） |
+| 发版记录 | 2026-12-14 v0.3.16；2026-12-16 v0.3.17（踩坑 #21）；2026-12-17 v0.3.18（踩坑 #22，`#24`，12 资产 macOS job cancelled）；2026-12-19 v0.3.19（踩坑 #23）：升版 `3e10a79` → CRX3 重打（ID 校验一致，34348B）→ gh-pages `1fd3cf3` → tag → Release `#25` Publish success；**12 资产，latest.json 0.3.19、windows/linux 带签名直链**（macOS 两 job 又遇 cancelled，同 `#24` 形态，待网页 Re-run） |
 | 测试水位 | **Rust 93 例 + 前端 128 例全绿**（本地：桌面端 9→16，handoff 占 7）；CI 4 个 job（Test×3 平台 + Frontend） |
-| CI 状态 | 上一已核基线 v0.3.18：main `461d060`（`#52`）4/4 success、Release `#24` 仅 macOS job cancelled；v0.3.19 推送后待轮询 |
+| CI 状态 | v0.3.19：main `CI #55` failure 仅 macOS job cancelled（win/ubuntu/frontend 全绿）；Release `#25` Publish success；latest.json 已核（version 0.3.19，两平台签名，无镜像域） |
 | 已装体验证 | 本机 `F:\AI\BlitzDL` 已装 **0.3.19**（FileVersion 0.3.19，本地构建 SHA256 `be7463ff…`）；日志确认「扩展回环桥监听 127.0.0.1:39100」；**用户真机确认：扩展重新加载后点下载→应用弹预填面板，握手有效**（无协议窗、无丢下载） |
-| 本期进度 | 一期全部完成并发布；v0.3.17（空状态）、v0.3.18（更新链路去镜像）已发；**v0.3.19 已开发+真机验证，待推 tag 发版**（扩展回环交接 + Alt 旁路，踩坑 #23）；二期方案未开工 |
+| 本期进度 | 一期全部完成并发布；v0.3.17/v0.3.18/v0.3.19（扩展回环交接 + Alt 旁路，踩坑 #23）均已发版；二期方案未开工 |
 | 中期待办 | Edge 商店上架、Windows Authenticode 证书（均为用户决策项） |
 | 文档入口 | 使用文档：<https://github.com/Sogrey/BlitzDL/wiki>（9 页 + 侧边栏）；**内容源目录 `.temp/wiki/`，Wiki 克隆 `.temp/wiki-repo/`**（均本地未入库，改完 `git push` 到 wiki 仓库即可）；开发者手册：仓库根 `DEV-STATUS.md` |
 
@@ -78,11 +78,13 @@
 - **待决策（同类口子的最后一处）**：应用接了交接、用户却关掉应用里的预填面板时，URL 仍会没落到任何地方
   （浏览器那边已按“已接受”取消）。两条候选：①面板关闭时把 URL 落成一条“已暂停”任务；②交接直接生成
   暂停任务、不弹面板。未定前不改，属已知残留风险。
-- **v0.3.18 的 macOS 产物缺失（待重跑）**：Release `#24` 里 `Desktop (macos-latest)` 与
-  `CLI (macos-x86_64)` 两个 job 都在第 15 分钟被 `cancelled`（16:26:49 起 → 16:41:49 止，与 `run#47`
-  同一形态，属 runner 侧偶发）。因此只有 12 个资产，`latest.json` 也只含 windows/linux 两平台，
-  macOS 用户本次无法 OTA。修法：网页 Actions → Release `#24` → **Re-run failed jobs**（会连带重跑
-  Publish，追加资产并刷新 latest.json/SHA256SUMS）。`gh` 未登录，API 重跑无凭据可用。
+- **v0.3.18 / v0.3.19 的 macOS 产物缺失（待重跑）**：Release `#24` 与 `#25` 里 `Desktop (macos-latest)` 与
+  `CLI (macos-x86_64)` 两个 job 都在第 15 分钟被 `cancelled`（与 `run#47` 同一形态，**连续两版复现**，
+  属 runner 侧问题；#25 里 `CLI (macos-aarch64)` 也被连坐取消，但 `blitzdl-v0.3.19-macos-x86_64.tar.gz`
+  已在资产里）。因此 12 个资产、`latest.json` 只含 windows/linux，macOS 桌面用户这两版无法 OTA。
+  修法：网页 Actions → Release `#25` → **Re-run failed jobs**（会连带重跑 Publish，追加 dmg 与
+  latest.json 的 darwin 平台）。`gh` 未登录，API 重跑无凭据可用。若再复现，考虑给 macOS job 拆
+  分阶段重试或 timeout 自适应，而非继续手点。
 - **更新源的长期方案（待用户拍板，踩坑 #22 的后续）**：现为 GitHub 直链，本机实测约 13 KB/s 且会断流
   （2.94MB 安装包首次下载在 2.60MB 处 `ResponseEnded`，靠 Range 续传补齐）。候选：①自建源（`sogrey.top`
   或对象存储托管 `latest.json` + 安装包，需用户提供托管与上传方式）；②用 BlitzDL 自家多线程/续传引擎
