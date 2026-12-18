@@ -41,7 +41,7 @@ runtime, no telemetry.
 - ✅ Custom headers / User-Agent
 - ✅ ⚡ BitComet/Thunder style segment view (CLI `-S`, desktop task card)
 - ✅ Deep-link hand-off: browser clicks can wake the app with a pre-filled task (`blitzdl://add?url=…`, registered by the installer)
-- ✅ Browser extension (Chrome / Edge MV3): intercepts download links and hands them to BlitzDL
+- ✅ Browser extension (Chrome / Edge MV3): asks the running app over loopback first; if it is not running the browser keeps the download
 - ✅ Task list survives restarts: unfinished tasks come back as paused, with their headers, proxy and checksum intact
 - ✅ Bilingual UI (vue-i18n): one-click Chinese / English toggle in the top bar, choice remembered, OS language followed on first run
 - ✅ Built-in self-update: verifies a minisign-signed update package (no OV/EV code-signing certificate required)
@@ -152,9 +152,12 @@ second Ctrl+C force-quits.
 ## Browser extension (Chrome / Edge)
 
 The bundled extension (`apps/extension`) hands browser downloads to BlitzDL:
-click a download link and the extension **cancels the browser download and
-wakes BlitzDL with the URL pre-filled** in the "new task" dialog — nothing
-starts without your confirmation.
+click a download link and the extension **asks the app over loopback**
+(`127.0.0.1:39100`) first. If the app answers, the browser download is
+cancelled and the URL is pre-filled in the "new task" dialog (nothing starts
+without your confirmation). **If the app is not running, the browser download
+simply proceeds** — nothing is ever cancelled up front, and there is no
+custom-protocol prompt.
 
 Install (two ways, pick one):
 
@@ -186,18 +189,22 @@ and can copy it for you). Every GitHub Release also attaches a standalone
 
 Notes:
 
-- Requires the desktop app installed (its installer registers the `blitzdl://`
-  protocol).
+- Requires the desktop app; the `blitzdl://` deep link still exists (registered
+  by the installer) for cold starts, but day-to-day hand-off uses loopback.
 - **The signing key rotated in 0.3.2, so the extension ID is now
   `dpmihmfoalenmdodnpkapinocedodcpl`**: if you loaded the 0.3.1 extension
   manually before, remove that old entry in the extensions page first — it
   will not disappear on its own — then install the new package as above.
-- The first interception opens the browser's standard confirmation dialog
-  ("This site is trying to open BlitzDL") — click **Open**. This is mandatory
-  browser behaviour for custom protocols.
-- The extension popup has a master switch and shows recently captured links.
-- Hold **Alt** while clicking a download to keep it in the browser (bypass
-  once). Non-http(s) links are never intercepted.
+- The extension popup has a master switch and shows recently captured links
+  with the outcome ("handed to BlitzDL", "app not running — browser download",
+  "Alt bypass", …).
+- **The Alt bypass is off by default**: tick "hold Alt to keep downloads in the
+  browser" in the popup and grant the "read websites" permission once. A
+  background service worker cannot read keyboard state, so a tiny content
+  script records the Alt+click; it is used for that only and never reads page
+  content.
+- Non-http(s) links are never intercepted. Loopback hand-off needs both app and
+  extension at 0.3.19 or newer (older extensions still use the protocol prompt).
 
 ## How it works
 

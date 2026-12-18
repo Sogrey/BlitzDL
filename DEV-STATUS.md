@@ -69,6 +69,12 @@
   UI 已提示建议填 checksum；`cf-mitigated` 只识别不绕过（合规底线，与 web_fetch 同一决策）。
 - **`.temp` 竞品源码副本**：仅本机、未入 git；按借鉴规约只许提炼规格，勿提交、勿片段搬运。
 - **用户决策项**：Edge 商店上架、Windows Authenticode 证书（均未排期）。
+- **回环桥只做了“交 URL”这一层（0.3.19 待发）**：`handoff.rs` 现在是明文 loopback + Origin 白名单，
+  没有配对令牌、不传 Cookie/请求头。二期方案里的“回环 WS + 配对令牌 + 头透传”仍未开工；真要传 Cookie
+  必须先过安全评审（落盘/脱敏）并补隐私声明，别顺手接上。
+- **0.3.19 的两处运营成本**：①扩展新增 `host_permissions: http://127.0.0.1/*`，自托管更新时浏览器会提示
+  “扩展需要新权限”，用户点一次同意或重新加载解压缩扩展才生效；②Alt 旁路要用户主动授权“读取网页”，
+  默认关闭——文档与 popup 都写明了原因（后台服务进程读不到键盘状态）。
 - **v0.3.18 的 macOS 产物缺失（待重跑）**：Release `#24` 里 `Desktop (macos-latest)` 与
   `CLI (macos-x86_64)` 两个 job 都在第 15 分钟被 `cancelled`（16:26:49 起 → 16:41:49 止，与 `run#47`
   同一形态，属 runner 侧偶发）。因此只有 12 个资产，`latest.json` 也只含 windows/linux 两平台，
@@ -232,7 +238,8 @@ pnpm tauri build --bundles nsis              # 本地产安装包（需签名 en
 
 多线程分块下载 / 断点续传（If-Range）/ 段进度条（BitComet 风格）/ 限速（任务+全局）/
 MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视频页解析（内置 yt-dlp）/
-深链 `blitzdl://add?url=` / Chrome·Edge 扩展接管下载 / 扩展双安装路径（管理员策略 + 引导式）/
+深链 `blitzdl://add?url=` / 扩展经本地回环（127.0.0.1:39100+）交接下载（应用不在则浏览器照常下载）/
+Chrome·Edge 扩展接管下载 / 扩展双安装路径（管理员策略 + 引导式）/
 应用内自动更新（minisign，无证书可更）/ 启动静默自检 + 5s 倒计时关闭提示条 / 任务列表跨重启持久化 /
 按日日志 + 状态栏打开日志目录 / 完成态文件操作（打开·所在文件夹·另存为）+ 重新下载 / 重复 URL 检测 /
 换源续传（relink，CLI+GUI）/ 保留服务器修改时间（全局默认+每任务三态）/ cf-mitigated 人机验证识别 /
@@ -327,6 +334,13 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
     ghproxy.net / gh.llkk.cc / github.moeyy.xyz 25s 超时、ghproxy.cc TLS 失败、hub.gitmirror.com
     NXDOMAIN、homeboyc.cn 403——**「换一个镜像」不构成修复**；④失败横幅必须给「重试 + 手动下载」，
     不能 5 秒自动消失只留一条截断 URL（v0.3.18 已改）。
+23. **「先取消再征询」的合作方一定会丢用户数据**：扩展在 `downloads.onCreated` 里先把浏览器下载
+    `cancel` + `erase`，再打开 `blitzdl://` 让 Chrome 弹「此站点正在尝试打开 BlitzDL」——而**那个弹窗的
+    结果扩展拿不到**（无事件、无回调）。用户点「取消」，下载已经被抹掉，既没进应用也没留在浏览器
+    （≤ v0.3.18，2026-12-18 用户真机反馈）。教训：①**只有在对方明确接受之后，才能销毁本地那份**——
+    不确定就先别动；②自定义协议弹窗是单向广播，需要回执就得换通道（本地回环 / native messaging）；
+    ③顺带查出文档承诺的「按住 Alt 走浏览器」从未实现（后台拿不到键盘状态）——**没实现的承诺比没有更糟**，
+    现已做成默认关闭的可选旁路（content script 记录 Alt+click，按需申请权限）。
 
 ## 后续计划（按优先级，含 2026-12-13 竞品调研产出排期）
 
@@ -475,6 +489,22 @@ MD5·SHA1·SHA256 校验 / 代理 / 批量 / HLS→mp4（AES-128、fMP4）/ 视�
 > `Error::BlockedByChallenge` 不烧重试预算；只识别不绕过（合规底线，与 web_fetch 同一决策）。
 > 附带修复存量死锁：所有者硬失败后空闲 worker 永久等窗（踩坑 #19）。测试：Rust 77→86、前端 114→120。
 > 真机验证随 v0.3.15。
+
+> 已完成（2026-12-18，**本地已改、待真机验证，未发版**）：**扩展交接改为本地回环，取消/应用未运行
+> 一律回退浏览器下载**（用户真机反馈：点下载 → 协议弹窗点「取消」→ 浏览器下载已被取消，文件丢失）。
+> 根因见踩坑 #23：旧实现先 `cancel+erase` 再弹协议确认，而弹窗结果扩展不可见。
+> 落地：①应用新增 `handoff.rs`——绑 `127.0.0.1:39100..39109`（首个空闲端口）的极简 HTTP 服务，
+> `GET /ping` 健康检查、`POST /add` 收 `{"url"}` 后复用 `emit_deep_link`（show/unminimize/focus + 预填面板）；
+> 只接受 `Origin: chrome-extension://dpmihm…`（无 Origin 的本地调用放行），仅 http(s)，请求行/头数/body 全部限长；
+> ②扩展 `background.js` 改为**先问再动**：`POST /add` 得 200 才 `cancel+erase`，否则一行代码都不碰浏览器下载
+> （并记录「BlitzDL 未运行，浏览器下载」）；取消后还会 `search` 复查，已下载完成的不再取消；
+> ③协议弹窗路径彻底移除（`blitzdl://` 仍留冷启动），日志按 handed/browser/alt/late 四种结果展示；
+> ④**Alt 旁路真实现**（此前 popup 与 README 承诺过但从未实现）：popup 勾选后申请「读取网页」可选权限 +
+> `scripting.registerContentScripts` 注入 `alt.js`，只记录 Alt+click/Alt+Enter 时间戳，默认关闭；
+> ⑤扩展 manifest 增 `host_permissions: http://127.0.0.1/*`、`optional_host_permissions` 全站、`scripting` 权限，
+> 随包 resources 增补 `alt.js`。测试：`handoff` 新增 7 例（含真实 socket 与 `start()` 端到端），
+> 桌面端 9→16 例；前端未动。**待真机验证**：应用运行→静默接管、应用退出→浏览器照常下载、Alt 旁路、
+> 以及企业安全软件是否拦本地监听端口。
 
 > 已完成（2026-12-17）：**更新下载失败（用户真机反馈：点「下载并安装」报 `error sending request`）**。
 > 根因：发布产物把安装包 URL 前缀成 `ghfast.top` 镜像，该域名当日在注册局层面变为 NXDOMAIN
