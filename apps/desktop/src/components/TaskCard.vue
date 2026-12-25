@@ -77,7 +77,7 @@ function openMenu(x: number, y: number, kind: MenuKind): void {
 }
 
 function menuRows(kind: MenuKind): number {
-  if (kind === "delete") return 2;
+  if (kind === "delete") return completed.value && props.fileMissing ? 1 : 2;
   if (completed.value) return props.fileMissing ? 4 : 7; // 1 file action (redownload) + sep + 2 delete, or 4 file actions + sep + 2 delete
   return 4; // state action + sep + 2 delete
 }
@@ -113,20 +113,26 @@ function onRemoveLeave(): void {
 const menuItems = computed<MenuItem[]>(() => {
   if (!menu.value) return [];
   const st = props.task.status;
-  const delItems = (): MenuItem[] => [
-    {
-      label: canPause.value ? t("task.menu.cancel") : t("task.menu.remove"),
-      action: "remove",
-    },
-    {
-      label: armedFiles.value
-        ? t("task.menu.confirmFiles")
-        : t("task.menu.removeWithFiles"),
-      action: "removeFiles",
-      danger: true,
-      armed: armedFiles.value,
-    },
-  ];
+  const delItems = (): MenuItem[] => {
+    const items: MenuItem[] = [
+      {
+        label: canPause.value ? t("task.menu.cancel") : t("task.menu.remove"),
+        action: "remove",
+      },
+    ];
+    // File already gone — offering to delete it again is meaningless.
+    if (!(completed.value && props.fileMissing)) {
+      items.push({
+        label: armedFiles.value
+          ? t("task.menu.confirmFiles")
+          : t("task.menu.removeWithFiles"),
+        action: "removeFiles",
+        danger: true,
+        armed: armedFiles.value,
+      });
+    }
+    return items;
+  };
   if (menu.value.kind === "delete") return delItems();
   const items: MenuItem[] = [];
   if (completed.value) {

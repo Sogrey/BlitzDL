@@ -318,6 +318,15 @@ describe("TaskCard — delete hover menu (completed cards)", () => {
     expect(w.find(".menu").exists()).toBe(false);
   });
 
+  it("completed with a missing file: hover delete menu offers only 仅删除任务 (file already gone)", async () => {
+    const w = mountCard(done(), "zh-CN", { fileMissing: true });
+    await w.find("button.remove").trigger("mouseenter");
+    vi.advanceTimersByTime(160);
+    await w.vm.$nextTick();
+    expect(w.find(".menu").exists()).toBe(true);
+    expect(w.findAll(".menu-item").map((b) => b.text())).toEqual(["仅删除任务"]);
+  });
+
   it("点击「仅删除任务」直接执行并关闭菜单", async () => {
     const w = await openHoverMenu();
     await w.findAll(".menu-item")[0].trigger("click");
@@ -428,15 +437,15 @@ describe("TaskCard — right-click context menu", () => {
     expect(w.emitted("redownload")).toEqual([[1]]);
   });
 
-  it("completed with a missing file: file actions hidden, only 重新下载 in the menu", async () => {
+  it("completed with a missing file: file actions hidden, only 重新下载 + 仅删除任务 in the menu", async () => {
     const w = mountCard(task({ status: "completed", chunks: [] }), "zh-CN", {
       fileMissing: true,
     });
     await w.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });
+    // no "删除任务和已下载文件" — the file is already gone
     expect(w.findAll(".menu-item").map((b) => b.text())).toEqual([
       "重新下载",
       "仅删除任务",
-      "删除任务和已下载文件",
     ]);
     const redl = w.findAll(".menu-item").find((b) => b.text() === "重新下载")!;
     expect(redl.attributes("disabled")).toBeUndefined();
