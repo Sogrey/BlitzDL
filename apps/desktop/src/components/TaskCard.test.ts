@@ -152,6 +152,43 @@ describe("TaskCard — progress display", () => {
     expect(w.find(".seg-pct").exists()).toBe(false);
   });
 
+  it("completed tasks hide the progress bar, percentage and segment strip (zero-info at 100%)", () => {
+    const w = mountCard(
+      task({
+        status: "completed",
+        downloaded: 100,
+        total: 100,
+        chunks: [
+          { index: 0, start: 0, end: 50, downloaded: 50 },
+          { index: 1, start: 50, end: 100, downloaded: 50 },
+        ],
+      }),
+    );
+    // bar / seg strip / seg toggle / percentage are all dropped for completed
+    expect(w.find(".bar").exists()).toBe(false);
+    expect(w.find(".seg-strip").exists()).toBe(false);
+    expect(w.find(".seg-pct").exists()).toBe(false);
+    expect(w.find(".seg-toggle").exists()).toBe(false);
+    // size info line stays
+    expect(w.text()).toContain("100 B / 100 B");
+  });
+
+  it("non-completed tasks still render the progress bar and percentage", () => {
+    const w = mountCard(
+      task({
+        downloaded: 40,
+        total: 100,
+        chunks: [
+          { index: 0, start: 0, end: 50, downloaded: 40 },
+          { index: 1, start: 50, end: 100, downloaded: 0 },
+        ],
+      }),
+    );
+    expect(w.find(".bar").exists()).toBe(true);
+    expect(w.find(".seg-strip").exists()).toBe(true);
+    expect(w.find(".seg-pct").text()).toBe("40.0%");
+  });
+
   it("emits pause / resume with the task id", async () => {
     const w = mountCard(task());
     await w.findAll("button").find((b) => b.attributes("title") === "暂停（保留进度）")!.trigger("click");
@@ -223,13 +260,18 @@ describe("TaskCard — completed file actions", () => {
     expect(titles).not.toContain("重新下载");
   });
 
-  it("disables the three file actions when the file is missing, but not 重新下载", () => {
+  it("hides the three file actions and shows a red tag when the file is missing, but keeps 重新下载", () => {
     const w = mountCard(done(), "zh-CN", { fileMissing: true });
+    // three file actions are gone entirely (they would all be disabled anyway)
     const titles = w.findAll("button").map((b) => b.attributes("title"));
-    expect(titles.filter((t) => t === "文件不存在或已被移动")).toHaveLength(3);
-    const disabled = w.findAll("button.op").filter((b) => b.attributes("disabled") !== undefined);
-    expect(disabled).toHaveLength(3);
+    expect(titles).not.toContain("打开");
+    expect(titles).not.toContain("打开所在文件夹");
+    expect(titles).not.toContain("另存为…");
+    // red tag next to the filename
+    expect(w.find(".missing-tag").text()).toBe("文件已删除");
+    // 重新下载 still present and enabled
     const redl = w.findAll("button").find((b) => b.attributes("title") === "重新下载")!;
+    expect(redl.exists()).toBe(true);
     expect(redl.attributes("disabled")).toBeUndefined();
   });
 
@@ -386,13 +428,16 @@ describe("TaskCard — right-click context menu", () => {
     expect(w.emitted("redownload")).toEqual([[1]]);
   });
 
-  it("completed with a missing file: the three file actions are disabled, 重新下载 is not", async () => {
+  it("completed with a missing file: file actions hidden, only 重新下载 in the menu", async () => {
     const w = mountCard(task({ status: "completed", chunks: [] }), "zh-CN", {
       fileMissing: true,
     });
     await w.find(".card").trigger("contextmenu", { clientX: 100, clientY: 100 });
-    const disabled = w.findAll(".menu-item").filter((b) => b.attributes("disabled") !== undefined);
-    expect(disabled).toHaveLength(3);
+    expect(w.findAll(".menu-item").map((b) => b.text())).toEqual([
+      "重新下载",
+      "仅删除任务",
+      "删除任务和已下载文件",
+    ]);
     const redl = w.findAll(".menu-item").find((b) => b.text() === "重新下载")!;
     expect(redl.attributes("disabled")).toBeUndefined();
   });

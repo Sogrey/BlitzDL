@@ -164,6 +164,7 @@ export default {
     saveAs: "Save as…",
     redownload: "Download again",
     fileMissing: "File is missing or was moved",
+    fileGone: "File deleted",
     menu: {
       pause: "Pause download",
       resume: "Resume download",

@@ -161,6 +161,7 @@ export default {
     saveAs: "另存为…",
     redownload: "重新下载",
     fileMissing: "文件不存在或已被移动",
+    fileGone: "文件已删除",
     menu: {
       pause: "暂停下载",
       resume: "继续下载",

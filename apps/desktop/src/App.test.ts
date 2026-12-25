@@ -210,9 +210,13 @@ describe("App — completed-task file actions", () => {
 
     const w = await mountApp();
     const card = () => w.findComponent(TaskCard);
-    // First probe: file gone → actions disabled.
+    // First probe: file gone → file actions hidden, only 重新下载 remains.
     await vi.waitFor(() => expect(card().props("fileMissing")).toBe(true));
-    expect(card().findAll("button.op")[0]?.attributes("disabled")).toBeDefined();
+    const opTitles = card().findAll("button.op").map((b) => b.attributes("title"));
+    expect(opTitles).not.toContain("打开");
+    expect(opTitles).not.toContain("打开所在文件夹");
+    expect(opTitles).not.toContain("另存为…");
+    expect(opTitles).toContain("重新下载");
 
     // Redownload runs: status leaves completed, then returns — the probe
     // must run again and clear the stale "missing" mark.

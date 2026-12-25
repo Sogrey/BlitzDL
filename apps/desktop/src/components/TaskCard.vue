@@ -78,7 +78,7 @@ function openMenu(x: number, y: number, kind: MenuKind): void {
 
 function menuRows(kind: MenuKind): number {
   if (kind === "delete") return 2;
-  if (completed.value) return 7; // 4 file actions + sep + 2 delete
+  if (completed.value) return props.fileMissing ? 4 : 7; // 1 file action (redownload) + sep + 2 delete, or 4 file actions + sep + 2 delete
   return 4; // state action + sep + 2 delete
 }
 
@@ -130,14 +130,21 @@ const menuItems = computed<MenuItem[]>(() => {
   if (menu.value.kind === "delete") return delItems();
   const items: MenuItem[] = [];
   if (completed.value) {
-    items.push(
-      { label: t("task.open"), action: "openFile", disabled: props.fileMissing },
-      { label: t("task.openFolder"), action: "showInFolder", disabled: props.fileMissing },
-      { label: t("task.saveAs"), action: "saveAs", disabled: props.fileMissing },
-      // 重新下载 is exactly the remedy for a missing file — never disabled.
-      { label: t("task.redownload"), action: "redownload" },
-      { separator: true },
-    );
+    // File actions are hidden when the file is gone (fileMissing) — the
+    // buttons would all be disabled anyway, just noise. Only 重新下载
+    // (the remedy for a missing file) stays.
+    if (!props.fileMissing) {
+      items.push(
+        { label: t("task.open"), action: "openFile" },
+        { label: t("task.openFolder"), action: "showInFolder" },
+        { label: t("task.saveAs"), action: "saveAs" },
+        // 重新下载 is exactly the remedy for a missing file — never disabled.
+        { label: t("task.redownload"), action: "redownload" },
+        { separator: true },
+      );
+    } else {
+      items.push({ label: t("task.redownload"), action: "redownload" });
+    }
   } else if (canPause.value) {
     items.push({ label: t("task.menu.pause"), action: "pause" });
   } else if (st === "paused") {
@@ -408,6 +415,7 @@ function onRemoveMenuLeave(): void {
     <div class="head">
       <div class="title">
         <span class="name" :title="task.output">{{ task.filename }}</span>
+        <span v-if="fileMissing" class="missing-tag">{{ t("task.fileGone") }}</span>
         <span class="badge" :class="task.status">{{ statusLabel(task.status) }}</span>
         <span v-if="task.resumed" class="chip">{{ t("task.resumedChip") }}</span>
         <span v-if="task.threads > 0 && active" class="chip">{{ t("task.threadsChip", { count: task.threads }) }}</span>
@@ -415,7 +423,7 @@ function onRemoveMenuLeave(): void {
       </div>
       <div class="ops">
         <button
-          v-if="completed"
+          v-if="completed && !fileMissing"
           class="op"
           :disabled="fileMissing"
           :title="fileMissing ? t('task.fileMissing') : t('task.open')"
@@ -424,7 +432,7 @@ function onRemoveMenuLeave(): void {
           ↗
         </button>
         <button
-          v-if="completed"
+          v-if="completed && !fileMissing"
           class="op"
           :disabled="fileMissing"
           :title="fileMissing ? t('task.fileMissing') : t('task.openFolder')"
@@ -433,7 +441,7 @@ function onRemoveMenuLeave(): void {
           ⌂
         </button>
         <button
-          v-if="completed"
+          v-if="completed && !fileMissing"
           class="op"
           :disabled="fileMissing"
           :title="fileMissing ? t('task.fileMissing') : t('task.saveAs')"
@@ -450,7 +458,7 @@ function onRemoveMenuLeave(): void {
           ⟳
         </button>
         <button
-          v-if="hasSegments"
+          v-if="hasSegments && !completed"
           class="op seg-toggle"
           :class="{ on: showSegments }"
           :title="showSegments ? t('task.segCollapse') : t('task.segExpand')"
@@ -496,7 +504,8 @@ function onRemoveMenuLeave(): void {
     </div>
 
     <div class="progress">
-      <div class="bar">
+      <!-- 已完成任务不画进度条：恒 100% 零信息，只留大小信息行 -->
+      <div v-if="!completed" class="bar">
         <div
           class="fill"
           :class="{ indeterminate: unknown && active && !segMode }"
@@ -516,14 +525,14 @@ function onRemoveMenuLeave(): void {
         </span>
         <span v-if="diag" class="mono dim diag" :title="diagTitle">{{ diag }}</span>
         <span class="grow" />
-        <span v-if="hasSegments" class="seg-pct mono">{{ unknown && !segMode ? "" : pct.toFixed(1) + "%" }}</span>
+        <span v-if="hasSegments && !completed" class="seg-pct mono">{{ unknown && !segMode ? "" : pct.toFixed(1) + "%" }}</span>
       </div>
     </div>
 
     <!-- BitComet/迅雷 style segment strip: byte-continuous fill with thin
          chunk boundary markers -->
       <div
-        v-if="hasSegments"
+        v-if="hasSegments && !completed"
         class="seg-strip"
         :title="segMode ? t('task.stripSeg', { count: task.chunks.length, live: segFetching.size }) : t('task.stripBytes', { count: task.chunks.length })"
       >
@@ -668,6 +677,15 @@ function onRemoveMenuLeave(): void {
 .badge.completed {
   background: rgba(74, 222, 128, 0.15);
   color: var(--green);
+}
+
+.missing-tag {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 20px;
+  flex-shrink: 0;
+  background: rgba(248, 113, 113, 0.15);
+  color: var(--red);
 }
 
 .badge.failed {
