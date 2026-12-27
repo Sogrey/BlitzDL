@@ -108,17 +108,37 @@ const parsedHeaders = computed<[string, string][]>(() => {
     .filter((v): v is [string, string] => v !== null);
 });
 
-const urlOk = computed(() => /^https?:\/\/\S+$/i.test(url.value.trim()));
+const urlOk = computed(() => /^https?:\/\/\S+$/i.test(url.value.trim()) || /^thunder:\/\/\S+$/i.test(url.value.trim()));
 const dirOk = computed(() => dir.value.trim().length > 0);
+
+/** Decode a thunder:// link (Base64("AA"+URL+"ZZ")) to the real http(s) URL.
+ *  Returns the input unchanged if it isn't a thunder link. */
+function decodeThunderLink(raw: string): string {
+  const trimmed = raw.trim();
+  if (!/^thunder:\/\//i.test(trimmed)) return trimmed;
+  try {
+    const b64 = trimmed.slice("thunder://".length);
+    // atob is available in the browser/WebView
+    const decoded = atob(b64);
+    // strip AA prefix and ZZ suffix
+    if (decoded.startsWith("AA") && decoded.endsWith("ZZ")) {
+      return decoded.slice(2, -2);
+    }
+    return decoded;
+  } catch {
+    return trimmed;
+  }
+}
 
 /** Auto-derive a filename from the URL as soon as it is typed, unless the
  * user already typed a custom name. Takes the LAST path segment, applies
- * percent-decoding, ignores query strings. */
+ * percent-decoding, ignores query strings. thunder:// links are decoded
+ * first so the name comes from the real URL. */
 watch(
   () => url.value,
   (nv) => {
     if (filenameTouched.value) return;
-    const trimmed = nv.trim();
+    const trimmed = decodeThunderLink(nv.trim());
     // Host + at least one path char after it; a bare host (no path) has no
     // usable name — leave empty until the server reports one.
     const m = trimmed.match(/^https?:\/\/[^/?#]+\/\S*/i);
@@ -204,7 +224,7 @@ async function submit(force = false): Promise<void> {
   try {
     await invoke("add_task", {
       args: {
-        url: url.value.trim(),
+        url: decodeThunderLink(url.value.trim()),
         outputDir: dir.value || props.defaultDir,
         filename: filename.value.trim() || null,
         threads: threads.value > 0 ? threads.value : null,

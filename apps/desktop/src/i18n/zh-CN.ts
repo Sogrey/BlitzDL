@@ -102,7 +102,7 @@ export default {
     queue: "（还剩 {count} 个待确认）",
     close: "关闭",
     url: "下载链接",
-    urlPlaceholder: "粘贴下载链接（http/https）",
+    urlPlaceholder: "粘贴下载链接（http/https/thunder）",
     dir: "保存到",
     dirPlaceholder: "下载目录",
     pick: "浏览目录",

@@ -104,7 +104,7 @@ export default {
     queue: "({count} more queued)",
     close: "Close",
     url: "URL",
-    urlPlaceholder: "Paste a download link (http/https)",
+    urlPlaceholder: "Paste a download link (http/https/thunder)",
     dir: "Save to",
     dirPlaceholder: "Download folder",
     pick: "Browse for a folder",

@@ -41,7 +41,7 @@ beforeEach(() => {
 describe("AddTaskPanel — filename auto-derivation from URL", () => {
   it("uses the last path segment", async () => {
     const w = await mountPanel();
-    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(
+    await inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.setValue(
       "https://example.com/files/setup.exe",
     );
     expect(inputByPlaceholder(w, "从链接自动识别，可修改")!.element as HTMLInputElement).toHaveProperty(
@@ -52,7 +52,7 @@ describe("AddTaskPanel — filename auto-derivation from URL", () => {
 
   it("ignores query strings and percent-decodes", async () => {
     const w = await mountPanel();
-    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(
+    await inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.setValue(
       "https://example.com/d/%E6%8A%A5%E5%91%8A.pdf?token=abc&expires=1",
     );
     expect((inputByPlaceholder(w, "从链接自动识别，可修改")!.element as HTMLInputElement).value).toBe(
@@ -62,7 +62,7 @@ describe("AddTaskPanel — filename auto-derivation from URL", () => {
 
   it("rewrites .m3u8 to .mp4 (HLS playlist becomes a video)", async () => {
     const w = await mountPanel();
-    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(
+    await inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.setValue(
       "https://example.com/live/index.m3u8",
     );
     expect((inputByPlaceholder(w, "从链接自动识别，可修改")!.element as HTMLInputElement).value).toBe(
@@ -72,7 +72,7 @@ describe("AddTaskPanel — filename auto-derivation from URL", () => {
 
   it("leaves the name empty for directory-ish URLs (trailing slash)", async () => {
     const w = await mountPanel();
-    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(
+    await inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.setValue(
       "https://example.com/files/",
     );
     expect((inputByPlaceholder(w, "从链接自动识别，可修改")!.element as HTMLInputElement).value).toBe(
@@ -82,7 +82,7 @@ describe("AddTaskPanel — filename auto-derivation from URL", () => {
 
   it("derives the real filename from a proxy URL that embeds a second https://", async () => {
     const w = await mountPanel();
-    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(
+    await inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.setValue(
       "https://cdn.gh-proxy.com/https://github.com/YGTQ3/disk-butler/releases/latest/download/DiskButler-Setup.exe",
     );
     expect((inputByPlaceholder(w, "从链接自动识别，可修改")!.element as HTMLInputElement).value).toBe(
@@ -90,11 +90,20 @@ describe("AddTaskPanel — filename auto-derivation from URL", () => {
     );
   });
 
+  it("decodes a thunder:// link and derives the filename from the real URL", async () => {
+    const w = await mountPanel();
+    const thunder = "thunder://" + btoa("AAhttps://example.com/setup.exeZZ");
+    await inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.setValue(thunder);
+    expect((inputByPlaceholder(w, "从链接自动识别，可修改")!.element as HTMLInputElement).value).toBe(
+      "setup.exe",
+    );
+  });
+
   it("does not overwrite a user-typed filename (touched flag)", async () => {
     const w = await mountPanel();
     const nameInput = inputByPlaceholder(w, "从链接自动识别，可修改")!;
     await nameInput.setValue("my-custom-name.zip");
-    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(
+    await inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.setValue(
       "https://example.com/other-name.zip",
     );
     // URL changes no longer replace the custom name
@@ -105,7 +114,7 @@ describe("AddTaskPanel — filename auto-derivation from URL", () => {
     const w = await mountPanel({
       initialUrl: "https://example.com/deeplink.bin",
     });
-    expect((inputByPlaceholder(w, "粘贴下载链接（http/https）")!.element as HTMLInputElement).value).toBe(
+    expect((inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.element as HTMLInputElement).value).toBe(
       "https://example.com/deeplink.bin",
     );
     expect((inputByPlaceholder(w, "从链接自动识别，可修改")!.element as HTMLInputElement).value).toBe(
@@ -117,7 +126,7 @@ describe("AddTaskPanel — filename auto-derivation from URL", () => {
 describe("AddTaskPanel — validation", () => {
   it("disables the submit button for non-http(s) input (no IPC possible)", async () => {
     const w = await mountPanel();
-    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue("ftp://example.com/x");
+    await inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.setValue("ftp://example.com/x");
     const submit = w
       .findAll("button")
       .find((b) => b.text().includes("开始下载"))!;
@@ -133,7 +142,7 @@ describe("AddTaskPanel — submit payload", () => {
   it("sends the trimmed args to add_task and emits added+close", async () => {
     invokeMock.mockResolvedValue(3);
     const w = await mountPanel();
-    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(
+    await inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.setValue(
       "  https://example.com/file.zip  ",
     );
     await w
@@ -154,9 +163,24 @@ describe("AddTaskPanel — submit payload", () => {
     expect(w.emitted("close")).toBeTruthy();
   });
 
+  it("decodes a thunder:// link before sending it to add_task", async () => {
+    invokeMock.mockResolvedValue(3);
+    const w = await mountPanel();
+    const thunder = "thunder://" + btoa("AAhttps://example.com/thunder-file.zipZZ");
+    await inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.setValue(thunder);
+    await w
+      .findAll("button")
+      .find((b) => b.text().includes("开始下载"))!
+      .trigger("click");
+    await vi.waitFor(() => expect(w.emitted("added")).toBeTruthy());
+    const call = invokeMock.mock.calls.find((c) => c[0] === "add_task")!;
+    expect(call[1].args.url).toBe("https://example.com/thunder-file.zip");
+    expect(call[1].args.filename).toBe("thunder-file.zip");
+  });
+
   it("surfaces backend errors without closing the dialog", async () => {    invokeMock.mockRejectedValue("URL 不能为空");
     const w = await mountPanel();
-    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(
+    await inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.setValue(
       "https://example.com/file.zip",
     );
     await w
@@ -182,7 +206,7 @@ describe("AddTaskPanel — i18n", () => {
   it("renders English labels and keeps URL auto-detection working", async () => {
     const w = await mountPanel({}, "en-US");
     expect(w.find(".modal-title").text()).toBe("New download");
-    await inputByPlaceholder(w, "Paste a download link (http/https)")!.setValue(
+    await inputByPlaceholder(w, "Paste a download link (http/https/thunder)")!.setValue(
       "https://example.com/files/setup.exe",
     );
     expect(
@@ -194,7 +218,7 @@ describe("AddTaskPanel — i18n", () => {
   it("localizes validation messages", async () => {
     invokeMock.mockRejectedValue("URL 不能为空");
     const w = await mountPanel({}, "en-US");
-    await inputByPlaceholder(w, "Paste a download link (http/https)")!.setValue(
+    await inputByPlaceholder(w, "Paste a download link (http/https/thunder)")!.setValue(
       "https://example.com/file.zip",
     );
     await w.findAll("button").find((b) => b.text().includes("Start download"))!.trigger("click");
@@ -243,7 +267,7 @@ describe("AddTaskPanel — history duplicate check (2026-12-13 spec)", () => {
   }
 
   async function fillAndOpenBar(w: Awaited<ReturnType<typeof mountPanel>>) {
-    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(dupUrl);
+    await inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.setValue(dupUrl);
     await w
       .findAll("button")
       .find((b) => b.text().includes("开始下载"))!
@@ -307,7 +331,7 @@ describe("AddTaskPanel — history duplicate check (2026-12-13 spec)", () => {
   it("no URL match adds directly, no confirm bar", async () => {
     mockHistory([historyTask({ url: "https://example.com/other.zip" })]);
     const w = await mountPanel();
-    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(dupUrl);
+    await inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.setValue(dupUrl);
     await w
       .findAll("button")
       .find((b) => b.text().includes("开始下载"))!
@@ -321,7 +345,7 @@ describe("AddTaskPanel — preserveMtime tri-state", () => {
   async function submitAndCapture(props: Record<string, unknown> = {}) {
     invokeMock.mockResolvedValue(9);
     const w = await mountPanel(props);
-    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(
+    await inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.setValue(
       "https://example.com/f.zip",
     );
     await w
@@ -339,7 +363,7 @@ describe("AddTaskPanel — preserveMtime tri-state", () => {
 
   it("an explicit per-task choice overrides the global default", async () => {
     const w = await mountPanel({ globalPreserveMtime: true });
-    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(
+    await inputByPlaceholder(w, "粘贴下载链接（http/https/thunder）")!.setValue(
       "https://example.com/f.zip",
     );
     // The radio group lives in the collapsed advanced section — open it.
