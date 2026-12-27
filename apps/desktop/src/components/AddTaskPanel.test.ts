@@ -80,6 +80,16 @@ describe("AddTaskPanel — filename auto-derivation from URL", () => {
     );
   });
 
+  it("derives the real filename from a proxy URL that embeds a second https://", async () => {
+    const w = await mountPanel();
+    await inputByPlaceholder(w, "粘贴下载链接（http/https）")!.setValue(
+      "https://cdn.gh-proxy.com/https://github.com/YGTQ3/disk-butler/releases/latest/download/DiskButler-Setup.exe",
+    );
+    expect((inputByPlaceholder(w, "从链接自动识别，可修改")!.element as HTMLInputElement).value).toBe(
+      "DiskButler-Setup.exe",
+    );
+  });
+
   it("does not overwrite a user-typed filename (touched flag)", async () => {
     const w = await mountPanel();
     const nameInput = inputByPlaceholder(w, "从链接自动识别，可修改")!;

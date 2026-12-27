@@ -119,16 +119,19 @@ watch(
   (nv) => {
     if (filenameTouched.value) return;
     const trimmed = nv.trim();
-    // Trailing slash (a directory-ish URL): no usable name — leave empty
-    // until the server reports one via Content-Disposition.
-    const m = trimmed.endsWith("/")
-      ? null
-      : trimmed.match(/^https?:\/\/[^/?#]+\/(?:[^\s/?#]+\/)*([^\s/?#]+)/i);
+    // Host + at least one path char after it; a bare host (no path) has no
+    // usable name — leave empty until the server reports one.
+    const m = trimmed.match(/^https?:\/\/[^/?#]+\/\S*/i);
     if (!m) {
       filename.value = "";
       return;
     }
-    let name = m[1];
+    // Strip query/fragment, then take everything after the LAST slash.
+    // This survives proxy URLs that embed a second "https://" after the
+    // host (e.g. cdn.gh-proxy.com/https://github.com/.../file.exe).
+    const noQuery = m[0].split(/[?#]/)[0];
+    const lastSlash = noQuery.lastIndexOf("/");
+    let name = lastSlash >= 0 ? noQuery.slice(lastSlash + 1) : "";
     try {
       name = decodeURIComponent(name);
     } catch {
